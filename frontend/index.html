@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>마음기록 · 기억하는 AI 카운슬러</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">◐</span>
+      <div>
+        <h1>마음기록</h1>
+        <p class="tagline">지난 이야기를 기억하는 AI 카운슬러</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="chat" role="tab">상담</button>
+      <button class="tab" data-tab="dashboard" role="tab">감정 대시보드</button>
+      <button class="tab" data-tab="admin" role="tab">기억 관리</button>
+    </nav>
+    <div class="chips">
+      <span id="modeChip" class="chip">연결 확인 중…</span>
+      <span id="personaChip" class="chip persona" title="현재 답변 말투">persona=default</span>
+    </div>
+  </header>
+
+  <div id="disclaimer" class="disclaimer" role="note"></div>
+
+  <!-- ── 상담 탭 ── -->
+  <main id="tab-chat" class="tab-panel active">
+    <section class="chat-col">
+      <div class="session-bar">
+        <span id="sessionLabel">상담을 시작해 주세요</span>
+        <div class="session-actions">
+          <button id="startBtn" class="btn primary">새 상담 시작</button>
+          <button id="endBtn" class="btn" disabled>상담 종료 · 기억 저장</button>
+        </div>
+      </div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="2" placeholder="마음속 이야기를 편하게 적어 주세요 (Enter 전송, Shift+Enter 줄바꿈)" disabled></textarea>
+        <button id="sendBtn" class="btn primary" type="submit" disabled>보내기</button>
+      </form>
+    </section>
+
+    <aside class="side-col">
+      <div class="panel">
+        <h2>이번 상담에 불러온 기억</h2>
+        <p class="hint" id="policyHint"></p>
+        <ul id="memoryList" class="memory-mini"><li class="empty">상담을 시작하면 표시돼요</li></ul>
+      </div>
+      <div class="panel">
+        <h2>방금 메시지의 감정</h2>
+        <div id="emotionBars" class="emotion-bars"><p class="empty">메시지를 보내면 표시돼요</p></div>
+      </div>
+      <div class="panel">
+        <h2>백엔드 로그</h2>
+        <pre id="logBox" class="logbox">아직 로그가 없어요</pre>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ── 감정 대시보드 탭 ── -->
+  <main id="tab-dashboard" class="tab-panel">
+    <div class="filter-row">
+      <label for="sessionSelect">상담 선택</label>
+      <select id="sessionSelect"></select>
+      <button id="refreshDash" class="btn small">새로고침</button>
+    </div>
+    <div id="statCards" class="stat-cards"></div>
+    <div class="panel chart-panel">
+      <h2>턴별 감정 변화</h2>
+      <p class="hint">가로: 대화 턴 · 세로: 감정 점수(0~1) · 점선: 공감 모드 기준(0.7) · 음영: 공감 모드로 답한 턴</p>
+      <div id="legend" class="legend"></div>
+      <div id="chart" class="chart"></div>
+      <div id="tooltip" class="tooltip" hidden></div>
+    </div>
+    <div class="panel">
+      <h2>표로 보기</h2>
+      <div class="table-wrap"><table id="emotionTable" class="data-table"></table></div>
+    </div>
+  </main>
+
+  <!-- ── 기억 관리(관리자) 탭 ── -->
+  <main id="tab-admin" class="tab-panel">
+    <div class="filter-row">
+      <span class="hint">상담이 끝날 때마다 AI가 요약해 저장한 장기 기억이에요. 저장 데이터에는 개인정보가 가려진 텍스트만 남아요.</span>
+      <a class="btn small" href="/api/export" target="_blank" rel="noopener">JSON 내보내기</a>
+      <button id="refreshAdmin" class="btn small">새로고침</button>
+    </div>
+    <div id="memoryCards" class="memory-cards"></div>
+    <div class="panel">
+      <h2>상담 기록 (세션)</h2>
+      <div class="table-wrap"><table id="sessionTable" class="data-table"></table></div>
+    </div>
+    <div class="panel" id="transcriptPanel" hidden>
+      <h2 id="transcriptTitle">대화 기록</h2>
+      <div id="transcript" class="transcript"></div>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

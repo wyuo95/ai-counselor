@@ -1,0 +1,581 @@
+// 마음기록 화면 로직 — 상담 / 감정 대시보드 / 기억 관리
+const $ = (sel) => document.querySelector(sel);
+const IDLE_LIMIT_MS = 10 * 60 * 1000; // 10분 동안 입력이 없으면 상담 자동 종료
+
+const SERIES = [
+  { key: "negativity", label: "부정(전체)", color: "var(--s-negativity)", on: true },
+  { key: "sadness", label: "슬픔", color: "var(--s-sadness)", on: true },
+  { key: "anger", label: "분노", color: "var(--s-anger)", on: true },
+  { key: "anxiety", label: "불안", color: "var(--s-anxiety)", on: true },
+  { key: "joy", label: "기쁨", color: "var(--s-joy)", on: false },
+];
+const LABEL = Object.fromEntries(SERIES.map((s) => [s.key, s.label]));
+
+const state = { sessionId: null, status: null, busy: false, idleTimer: null };
+
+// ── 공통 ──────────────────────────────────────────────
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `서버 오류 (${res.status})`);
+  return data;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function fmtTime(iso) {
+  if (!iso) return "-";
+  return iso.replace("T", " ").slice(0, 16);
+}
+
+// ── 탭 전환 ────────────────────────────────────────────
+document.querySelectorAll(".tab").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) =>
+      p.classList.toggle("active", p.id === `tab-${btn.dataset.tab}`)
+    );
+    const fail = (e) => alert(`화면을 불러오지 못했어요: ${e.message}`);
+    if (btn.dataset.tab === "dashboard") loadDashboard().catch(fail);
+    if (btn.dataset.tab === "admin") loadAdmin().catch(fail);
+  })
+);
+
+// ── 초기화 ────────────────────────────────────────────
+async function init() {
+  try {
+    const status = await api("/api/status");
+    state.status = status;
+    const chip = $("#modeChip");
+    chip.textContent = status.demo_mode ? "데모 모드 (API 키 없음)" : `AI 연결됨 · ${status.model}`;
+    chip.className = `chip ${status.demo_mode ? "demo" : "ai"}`;
+    $("#disclaimer").textContent = "※ " + status.disclaimer;
+    const p = status.token_policy;
+    $("#policyHint").textContent =
+      `AI에게 보내는 내용: 최근 ${p.recent_turns}턴 + 이번 상담 요약 1개 + 관련 기억 상위 ${p.top_k_memories}개 (요약은 ${p.summary_refresh_every}턴마다 갱신)`;
+  } catch (e) {
+    $("#modeChip").textContent = "서버 연결 실패";
+  }
+  // 새로고침해도 진행 중인 상담을 이어간다
+  const saved = Number(localStorage.getItem("sessionId"));
+  if (saved) await resumeSession(saved);
+}
+
+// ── 상담 ──────────────────────────────────────────────
+function addMessage(role, text, extra = {}) {
+  const box = $("#messages");
+  const node = el("div", `msg ${role}`);
+  node.textContent = text;
+  if (extra.persona === "empathetic") node.classList.add("empathetic");
+  if (extra.crisis) node.classList.add("crisis");
+  if (extra.meta) node.appendChild(el("div", "msg-meta", extra.meta));
+  box.appendChild(node);
+  box.scrollTop = box.scrollHeight;
+  return node;
+}
+
+function setSessionUI(active) {
+  $("#input").disabled = !active;
+  $("#sendBtn").disabled = !active;
+  $("#endBtn").disabled = !active;
+  $("#startBtn").textContent = active ? "새 상담으로 바꾸기" : "새 상담 시작";
+  if (active) $("#input").focus();
+}
+
+function setPersona(persona) {
+  const chip = $("#personaChip");
+  chip.textContent = `persona=${persona}`;
+  chip.classList.toggle("empathetic", persona === "empathetic");
+}
+
+function renderMemoryList(memories) {
+  const list = $("#memoryList");
+  list.innerHTML = "";
+  if (!memories.length) {
+    list.appendChild(el("li", "empty", "아직 저장된 기억이 없어요 (첫 상담)"));
+    return;
+  }
+  memories.forEach((m) => {
+    const li = el("li");
+    li.appendChild(el("div", "date", `${m.date} · 점수 ${m.score}`));
+    li.appendChild(el("div", "", m.summary));
+    const tags = el("div", "tags");
+    m.key_topics.forEach((t) => tags.appendChild(el("span", "tag", t)));
+    li.appendChild(tags);
+    list.appendChild(li);
+  });
+}
+
+function renderEmotionBars(emotion) {
+  const box = $("#emotionBars");
+  box.innerHTML = "";
+  SERIES.forEach((s) => {
+    const row = el("div", "ebar");
+    row.appendChild(el("span", "", s.label));
+    const track = el("div", "track");
+    const fill = el("div", "fill");
+    fill.style.width = `${Math.round(emotion[s.key] * 100)}%`;
+    fill.style.background = s.color;
+    track.appendChild(fill);
+    row.appendChild(track);
+    row.appendChild(el("span", "val", emotion[s.key].toFixed(2)));
+    box.appendChild(row);
+  });
+  box.appendChild(el("p", "hint", "세로선 = 공감 모드 기준(0.7)"));
+}
+
+function showTyping(on) {
+  const existing = $("#typing");
+  if (existing) existing.remove();
+  if (on) {
+    const t = el("div", "typing");
+    t.id = "typing";
+    t.innerHTML = "상담사가 답을 쓰고 있어요<span>.</span><span>.</span><span>.</span>";
+    $("#messages").appendChild(t);
+    $("#messages").scrollTop = $("#messages").scrollHeight;
+  }
+}
+
+function resetIdleTimer() {
+  clearTimeout(state.idleTimer);
+  if (!state.sessionId) return;
+  state.idleTimer = setTimeout(() => {
+    addMessage("system", "10분 동안 대화가 없어 상담을 자동으로 종료할게요.");
+    endSession();
+  }, IDLE_LIMIT_MS);
+}
+
+async function startSession() {
+  if (state.busy) return;
+  state.busy = true;
+  $("#startBtn").disabled = true;
+  $("#messages").innerHTML = "";
+  addMessage("system", "상담을 준비하고 있어요. 지난 기억을 불러오는 중…");
+  try {
+    const data = await api("/api/sessions/start", { method: "POST", body: "{}" });
+    state.sessionId = data.session_id;
+    localStorage.setItem("sessionId", data.session_id);
+    $("#messages").innerHTML = "";
+    addMessage("system", `상담 #${data.session_id} 시작 · ${new Date().toLocaleString("ko-KR")}`);
+    addMessage("assistant", data.greeting);
+    $("#sessionLabel").textContent = `상담 #${data.session_id} 진행 중`;
+    renderMemoryList(data.memories_used);
+    setPersona("default");
+    setSessionUI(true);
+    resetIdleTimer();
+  } catch (e) {
+    addMessage("error", e.message);
+  } finally {
+    state.busy = false;
+    $("#startBtn").disabled = false;
+  }
+}
+
+async function resumeSession(id) {
+  try {
+    const data = await api(`/api/sessions/${id}`);
+    if (data.session.ended_at) {
+      localStorage.removeItem("sessionId");
+      return;
+    }
+    state.sessionId = id;
+    $("#messages").innerHTML = "";
+    addMessage("system", `진행 중이던 상담 #${id}을 이어서 보여드려요.`);
+    const emoByTurn = Object.fromEntries(data.emotions.map((e) => [e.turn, e]));
+    data.messages.forEach((m) => {
+      const emo = emoByTurn[m.turn] || {};
+      addMessage(m.role, m.content, m.role === "assistant" ? { persona: emo.persona, crisis: emo.crisis } : {});
+    });
+    const last = data.emotions[data.emotions.length - 1];
+    if (last) {
+      setPersona(last.persona);
+      renderEmotionBars(last);
+    }
+    $("#sessionLabel").textContent = `상담 #${id} 진행 중`;
+    $("#memoryList").innerHTML = "";
+    $("#memoryList").appendChild(el("li", "empty", "새로고침으로 목록이 비었어요. 다음 메시지부터 로그에서 확인할 수 있어요."));
+    setSessionUI(true);
+    resetIdleTimer();
+  } catch {
+    localStorage.removeItem("sessionId");
+  }
+}
+
+async function sendMessage() {
+  const input = $("#input");
+  const text = input.value.trim();
+  if (!text || state.busy || !state.sessionId) return;
+  state.busy = true;
+  input.value = "";
+  $("#sendBtn").disabled = true;
+  const bubble = addMessage("user", text);
+  showTyping(true);
+  try {
+    const data = await api("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ session_id: state.sessionId, message: text }),
+    });
+    showTyping(false);
+    if (data.pii_rules.length) {
+      bubble.textContent = data.user_message_masked;
+      bubble.appendChild(el("div", "msg-meta", `🔒 개인정보(${data.pii_rules.join(", ")})를 가려서 저장했어요`));
+    }
+    const meta = data.persona === "empathetic" ? "공감 모드로 답했어요" : "";
+    addMessage("assistant", data.reply, { persona: data.persona, crisis: data.crisis, meta });
+    if (data.summary_refreshed) addMessage("system", `대화가 길어져 이번 상담 요약을 갱신했어요 (${data.turn}턴)`);
+    setPersona(data.persona);
+    renderEmotionBars(data.emotion);
+    $("#logBox").textContent = data.logs.join("\n");
+  } catch (e) {
+    showTyping(false);
+    addMessage("error", e.message);
+  } finally {
+    state.busy = false;
+    $("#sendBtn").disabled = !state.sessionId;
+    input.focus();
+    resetIdleTimer();
+  }
+}
+
+async function endSession() {
+  if (!state.sessionId || state.busy) return;
+  state.busy = true;
+  const id = state.sessionId;
+  setSessionUI(false);
+  $("#startBtn").disabled = true;
+  addMessage("system", "상담을 마무리하고 오늘 이야기를 요약해 기억으로 저장하는 중…");
+  try {
+    const data = await api(`/api/sessions/${id}/end`, { method: "POST" });
+    if (data.memory) {
+      const m = data.memory;
+      const card = addMessage("saved", "");
+      card.appendChild(el("strong", "", "기억이 저장됐어요 — 다음 상담에서 이어서 이야기할 수 있어요"));
+      card.appendChild(el("div", "", `요약: ${m.summary}`));
+      card.appendChild(el("div", "", `핵심 주제: ${m.key_topics.join(", ") || "-"}`));
+      if (m.notable_facts.length) card.appendChild(el("div", "", `기억할 사실: ${m.notable_facts.join(" / ")}`));
+      const avg = Object.entries(m.sentiment_avg).map(([k, v]) => `${LABEL[k]} ${v}`).join(" · ");
+      card.appendChild(el("div", "", `평균 감정: ${avg}`));
+    } else {
+      addMessage("system", "대화가 없어 저장할 기억이 없어요.");
+    }
+    $("#sessionLabel").textContent = `상담 #${id} 종료됨`;
+  } catch (e) {
+    addMessage("error", e.message);
+  } finally {
+    state.sessionId = null;
+    localStorage.removeItem("sessionId");
+    clearTimeout(state.idleTimer);
+    state.busy = false;
+    $("#startBtn").disabled = false;
+    setPersona("default");
+  }
+}
+
+$("#startBtn").addEventListener("click", startSession);
+$("#endBtn").addEventListener("click", endSession);
+$("#composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendMessage();
+});
+$("#input").addEventListener("keydown", (e) => {
+  // 한글 입력 중(조합 중) Enter는 무시해야 글자가 두 번 전송되지 않는다
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+
+// ── 감정 대시보드 ──────────────────────────────────────
+async function loadDashboard() {
+  const select = $("#sessionSelect");
+  const sessions = (await api("/api/sessions")).filter((s) => s.turn_count > 0);
+  const previous = Number(select.value);
+  select.innerHTML = "";
+  if (!sessions.length) {
+    select.appendChild(el("option", "", "대화가 있는 상담이 아직 없어요"));
+    $("#statCards").innerHTML = "";
+    $("#legend").innerHTML = "";
+    $("#chart").innerHTML = '<p class="empty">상담에서 메시지를 보내면 그래프가 그려져요</p>';
+    $("#emotionTable").innerHTML = "";
+    return;
+  }
+  sessions.forEach((s) => {
+    const opt = el("option", "", `상담 #${s.id} · ${fmtTime(s.started_at)} · ${s.turn_count}턴${s.ended_at ? "" : " (진행 중)"}`);
+    opt.value = s.id;
+    select.appendChild(opt);
+  });
+  const pick = sessions.find((s) => s.id === previous) || sessions.find((s) => s.id === state.sessionId) || sessions[0];
+  select.value = pick.id;
+  await renderDashboard(pick.id);
+}
+
+async function renderDashboard(id) {
+  if (!id) return;
+  let data;
+  try {
+    data = await api(`/api/sessions/${id}`);
+  } catch (e) {
+    $("#chart").innerHTML = "";
+    $("#chart").appendChild(el("p", "empty", `불러오지 못했어요: ${e.message}`));
+    return;
+  }
+  const rows = data.emotions;
+  const st = data.stats;
+  const cards = $("#statCards");
+  cards.innerHTML = "";
+  const empTurns = rows.filter((r) => r.persona === "empathetic").length;
+  const crisisTurns = rows.filter((r) => r.crisis).length;
+  [
+    ["부정 감정 평균", st.negativity?.avg, `${rows.length}턴 기준`],
+    ["부정 감정 최고", st.negativity?.max, `${st.negativity?.peak_turn}턴에서 가장 높았어요`],
+    ["부정 감정 최저", st.negativity?.min, ""],
+    ["슬픔 평균", st.sadness?.avg, `최고 ${st.sadness?.max} (${st.sadness?.peak_turn}턴)`],
+    ["공감 모드 턴", empTurns, `전체 ${rows.length}턴 중 · 위기 감지 ${crisisTurns}회`],
+  ].forEach(([label, value, sub]) => {
+    const c = el("div", "stat");
+    c.appendChild(el("div", "label", label));
+    c.appendChild(el("div", "value", typeof value === "number" && !Number.isInteger(value) ? value.toFixed(2) : String(value ?? "-")));
+    c.appendChild(el("div", "sub", sub));
+    cards.appendChild(c);
+  });
+  renderLegend(rows);
+  drawChart(rows);
+  renderTable(rows);
+}
+
+function renderLegend(rows) {
+  const legend = $("#legend");
+  legend.innerHTML = "";
+  SERIES.forEach((s) => {
+    const label = el("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = s.on;
+    cb.addEventListener("change", () => {
+      s.on = cb.checked;
+      drawChart(rows);
+    });
+    const sw = el("span", "swatch");
+    sw.style.background = s.color;
+    label.append(cb, sw, document.createTextNode(s.label));
+    legend.appendChild(label);
+  });
+  const band = el("span");
+  band.append(el("span", "band-swatch"), document.createTextNode(" 공감 모드 턴"));
+  band.style.display = "inline-flex";
+  band.style.alignItems = "center";
+  band.style.gap = "6px";
+  legend.appendChild(band);
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+  return node;
+}
+
+function drawChart(rows) {
+  const box = $("#chart");
+  box.innerHTML = "";
+  if (!rows.length) {
+    box.innerHTML = '<p class="empty">아직 감정 기록이 없어요</p>';
+    return;
+  }
+  const W = Math.max(box.clientWidth, 480);
+  const H = 300;
+  const m = { t: 14, r: 96, b: 34, l: 40 };
+  const turns = rows.map((r) => r.turn);
+  const t0 = Math.min(...turns), t1 = Math.max(...turns);
+  const x = (t) => (t1 === t0 ? m.l + (W - m.l - m.r) / 2 : m.l + ((t - t0) / (t1 - t0)) * (W - m.l - m.r));
+  const y = (v) => m.t + (1 - v) * (H - m.t - m.b);
+  const step = t1 === t0 ? 40 : (W - m.l - m.r) / (t1 - t0);
+
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "턴별 감정 변화 선 그래프" });
+
+  // 공감 모드 턴 음영
+  rows.filter((r) => r.persona === "empathetic").forEach((r) =>
+    root.appendChild(svg("rect", {
+      x: x(r.turn) - step / 2, y: m.t, width: step, height: H - m.t - m.b, fill: "#fbefe6",
+    }))
+  );
+  // 격자 + y축 눈금
+  [0, 0.25, 0.5, 0.75, 1].forEach((v) => {
+    root.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: v === 0 ? "#c2c2c2" : "#e7e7e7", "stroke-width": 1 }));
+    const t = svg("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "#666" });
+    t.textContent = v.toFixed(2).replace(/0$/, "");
+    root.appendChild(t);
+  });
+  // 공감 기준선 0.7
+  root.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: y(0.7), y2: y(0.7), stroke: "#8a8a8a", "stroke-dasharray": "4 4", "stroke-width": 1 }));
+  // x축 눈금 (턴이 많으면 건너뛰기)
+  const every = Math.ceil(turns.length / 14);
+  turns.forEach((t, i) => {
+    if (i % every !== 0 && i !== turns.length - 1) return;
+    const lbl = svg("text", { x: x(t), y: H - m.b + 18, "text-anchor": "middle", "font-size": 11, fill: "#666" });
+    lbl.textContent = `${t}턴`;
+    root.appendChild(lbl);
+  });
+
+  // 선 + 점
+  const visible = SERIES.filter((s) => s.on);
+  const ends = [];
+  visible.forEach((s) => {
+    const d = rows.map((r, i) => `${i ? "L" : "M"}${x(r.turn)},${y(r[s.key])}`).join(" ");
+    root.appendChild(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    rows.forEach((r) =>
+      root.appendChild(svg("circle", { cx: x(r.turn), cy: y(r[s.key]), r: 4, fill: s.color, stroke: "#fff", "stroke-width": 2 }))
+    );
+    const last = rows[rows.length - 1];
+    // 끝점 이름표는 4개 이하일 때만 (많으면 범례로 충분)
+    if (visible.length <= 4) ends.push({ text: s.label, y: y(last[s.key]), fill: "#1d2422", size: 12 });
+  });
+  ends.push({ text: "공감 기준 0.7", y: y(0.7), fill: "#666", size: 11 });
+  // 오른쪽 이름표: 위→아래로 14px 간격을 확보한 뒤, 아래로 넘치면 위로 다시 밀어 올린다
+  const GAP = 16, bottom = H - m.b;
+  ends.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + GAP);
+  if (ends[ends.length - 1].y > bottom) {
+    ends[ends.length - 1].y = bottom;
+    for (let i = ends.length - 2; i >= 0; i--) ends[i].y = Math.min(ends[i].y, ends[i + 1].y - GAP);
+  }
+  ends.forEach((e) => {
+    const t = svg("text", { x: W - m.r + 10, y: e.y + 4, "font-size": e.size, fill: e.fill });
+    t.textContent = e.text;
+    root.appendChild(t);
+  });
+
+  // 마우스 올리면 세로선 + 툴팁
+  const cross = svg("line", { y1: m.t, y2: H - m.b, stroke: "#9a9a9a", "stroke-width": 1, visibility: "hidden" });
+  root.appendChild(cross);
+  const hit = svg("rect", { x: m.l - step / 2, y: 0, width: W - m.l - m.r + step, height: H, fill: "transparent" });
+  root.appendChild(hit);
+  const tip = $("#tooltip");
+  hit.addEventListener("mousemove", (ev) => {
+    const rect = root.getBoundingClientRect();
+    const px = ((ev.clientX - rect.left) / rect.width) * W;
+    const r = rows.reduce((best, cur) => (Math.abs(x(cur.turn) - px) < Math.abs(x(best.turn) - px) ? cur : best));
+    cross.setAttribute("x1", x(r.turn));
+    cross.setAttribute("x2", x(r.turn));
+    cross.setAttribute("visibility", "visible");
+    tip.innerHTML = "";
+    const title = el("div", "", `${r.turn}턴${r.persona === "empathetic" ? " · 공감 모드" : ""}${r.crisis ? " · 위기 감지" : ""}`);
+    title.style.fontWeight = "600";
+    title.style.marginBottom = "4px";
+    tip.appendChild(title);
+    SERIES.forEach((s) => {
+      const row = el("div", "row");
+      const name = el("span");
+      const dot = el("span", "dot");
+      dot.style.background = s.color;
+      name.append(dot, document.createTextNode(" " + s.label));
+      row.append(name, el("span", "", r[s.key].toFixed(2)));
+      tip.appendChild(row);
+    });
+    tip.hidden = false;
+    const panel = $(".chart-panel").getBoundingClientRect();
+    const left = rect.left - panel.left + (x(r.turn) / W) * rect.width;
+    tip.style.left = `${Math.min(left + 14, panel.width - 180)}px`;
+    tip.style.top = `${rect.top - panel.top + 20}px`;
+  });
+  hit.addEventListener("mouseleave", () => {
+    cross.setAttribute("visibility", "hidden");
+    tip.hidden = true;
+  });
+  box.appendChild(root);
+}
+
+function renderTable(rows) {
+  const table = $("#emotionTable");
+  table.innerHTML = "";
+  const head = el("tr");
+  ["턴", ...SERIES.map((s) => s.label), "말투", "위기", "개인정보"].forEach((h) => head.appendChild(el("th", "", h)));
+  table.appendChild(head);
+  rows.forEach((r) => {
+    const tr = el("tr");
+    tr.appendChild(el("td", "num", r.turn));
+    SERIES.forEach((s) => tr.appendChild(el("td", "num", r[s.key].toFixed(2))));
+    const p = el("td");
+    p.appendChild(el("span", `badge ${r.persona === "empathetic" ? "emp" : ""}`, r.persona));
+    tr.appendChild(p);
+    const c = el("td");
+    if (r.crisis) c.appendChild(el("span", "badge crisis", "감지"));
+    else c.textContent = "-";
+    tr.appendChild(c);
+    tr.appendChild(el("td", "", r.pii_masked ? "가림" : "-"));
+    table.appendChild(tr);
+  });
+}
+
+$("#sessionSelect").addEventListener("change", (e) => renderDashboard(Number(e.target.value)));
+$("#refreshDash").addEventListener("click", loadDashboard);
+window.addEventListener("resize", () => {
+  if ($("#tab-dashboard").classList.contains("active")) {
+    const id = Number($("#sessionSelect").value);
+    if (id) renderDashboard(id);
+  }
+});
+
+// ── 기억 관리 ─────────────────────────────────────────
+async function loadAdmin() {
+  const [memories, sessions] = await Promise.all([api("/api/memories"), api("/api/sessions")]);
+  const cards = $("#memoryCards");
+  cards.innerHTML = "";
+  if (!memories.length) cards.appendChild(el("p", "empty", "아직 저장된 기억이 없어요. 상담을 마치고 '상담 종료'를 누르면 저장돼요."));
+  memories.forEach((m) => {
+    const c = el("div", "mcard");
+    const head = el("div", "head");
+    head.append(el("span", "", `${m.date} · 상담 #${m.session_id}`), el("span", "", `${m.turn_count}턴`));
+    c.appendChild(head);
+    c.appendChild(el("p", "", m.summary));
+    const tags = el("div", "tags");
+    m.key_topics.forEach((t) => tags.appendChild(el("span", "tag", t)));
+    c.appendChild(tags);
+    if (m.notable_facts.length) {
+      const ul = el("ul");
+      m.notable_facts.forEach((f) => ul.appendChild(el("li", "", f)));
+      c.appendChild(ul);
+    }
+    const senti = Object.entries(m.sentiment_avg).map(([k, v]) => `${LABEL[k]} ${v}`).join(" · ");
+    c.appendChild(el("div", "senti", `평균 감정: ${senti || "-"}`));
+    cards.appendChild(c);
+  });
+
+  const table = $("#sessionTable");
+  table.innerHTML = "";
+  const head = el("tr");
+  ["상담", "시작", "종료", "턴 수", "상태"].forEach((h) => head.appendChild(el("th", "", h)));
+  table.appendChild(head);
+  sessions.forEach((s) => {
+    const tr = el("tr", "clickable");
+    tr.title = "눌러서 저장된 대화 보기";
+    tr.append(el("td", "", `#${s.id}`), el("td", "", fmtTime(s.started_at)), el("td", "", fmtTime(s.ended_at)), el("td", "num", s.turn_count));
+    const st = el("td");
+    st.appendChild(el("span", `badge ${s.ended_at ? "" : "open"}`, s.ended_at ? "종료" : "진행 중"));
+    tr.appendChild(st);
+    tr.addEventListener("click", () => showTranscript(s.id));
+    table.appendChild(tr);
+  });
+}
+
+async function showTranscript(id) {
+  const data = await api(`/api/sessions/${id}`);
+  $("#transcriptPanel").hidden = false;
+  $("#transcriptTitle").textContent = `상담 #${id} 저장된 대화 (개인정보는 가려진 상태)`;
+  const box = $("#transcript");
+  box.innerHTML = "";
+  data.messages.forEach((m) => box.appendChild(Object.assign(el("div", `msg ${m.role}`), { textContent: m.content })));
+  $("#transcriptPanel").scrollIntoView({ behavior: "smooth" });
+}
+
+$("#refreshAdmin").addEventListener("click", loadAdmin);
+
+init();
