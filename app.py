@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from counselor import config, db, llm, memory, pii, safety, sentiment
+from counselor import config, db, demo, llm, memory, pii, safety, sentiment
 
 # ── 로그: 터미널 + data/counselor.log 파일 ────────────────
 config.STORAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -28,6 +28,7 @@ log = logging.getLogger("counselor")
 
 app = FastAPI(title="AI 카운슬러 마음기록")
 db.init_db()
+memory.backfill_memories()
 
 
 class StartRequest(BaseModel):
@@ -43,19 +44,14 @@ def _user(user_id: str | None) -> str:
     return (user_id or config.DEFAULT_USER_ID).strip() or config.DEFAULT_USER_ID
 
 
-def _demo_reply(persona: str, memories: list[dict]) -> str:
-    """데모 모드(API 키 없음)일 때의 정해진 답변."""
-    related = [m for m in memories if m.get("relevance", 0) > 0.15]
-    lead = ""
-    if related and related[0]["key_topics"]:
-        lead = f"지난번에 이야기하셨던 '{related[0]['key_topics'][0]}' 이야기와도 이어지는 것 같아요. "
-    if persona == "empathetic":
-        body = ("많이 속상하셨겠어요. 그런 일이 있으면 마음이 무너질 만큼 힘들 수 있어요. "
-                "괜찮다면, 오늘 가장 힘들었던 순간이 언제였는지 하나만 이야기해 줄래요?")
-    else:
-        body = ("이야기해 주셔서 고마워요. 그 상황에서 어떤 마음이 가장 크게 들었는지 "
-                "조금 더 들려줄 수 있을까요?")
-    return f"{lead}{body}\n\n(데모 모드 답변이에요. .env에 API 키를 넣으면 실제 AI가 답해요.)"
+def _memory_card(m: dict) -> dict:
+    """화면에 보여줄 기억 정보."""
+    return {
+        "id": m["id"], "date": m["date"], "summary": m["summary"],
+        "key_topics": m["key_topics"], "score": m.get("score"),
+        "key_quote": m.get("key_quote", ""), "follow_up": m.get("follow_up", ""),
+        "emotion_trend": m.get("emotion_trend", {}),
+    }
 
 
 # ── API ──────────────────────────────────────────────
@@ -90,11 +86,7 @@ def start_session(req: StartRequest):
     return {
         "session_id": session_id,
         "greeting": text,
-        "memories_used": [
-            {"id": m["id"], "date": m["date"], "summary": m["summary"],
-             "key_topics": m["key_topics"], "score": m["score"]}
-            for m in memories
-        ],
+        "memories_used": [_memory_card(m) for m in memories],
     }
 
 
@@ -134,7 +126,8 @@ def chat(req: ChatRequest):
     if crisis:
         reply = safety.SAFETY_RESPONSE
     elif config.DEMO_MODE:
-        reply = _demo_reply(persona, memories)
+        reply = demo.reply(masked, persona, memories, turn, scores["negativity"])
+        reply += "\n\n(데모 모드 답변이에요. .env에 API 키를 넣으면 실제 AI가 답해요.)"
     else:
         try:
             reply, usage = llm.chat(system, messages)
@@ -233,7 +226,9 @@ def export(user_id: str | None = None):
             {
                 "date": m["date"], "session_id": m["session_id"], "summary": m["summary"],
                 "sentiment_avg": m["sentiment_avg"], "key_topics": m["key_topics"],
-                "notable_facts": m["notable_facts"], "turn_count": m["turn_count"],
+                "notable_facts": m["notable_facts"], "key_quote": m["key_quote"],
+                "emotion_trend": m["emotion_trend"], "follow_up": m["follow_up"],
+                "turn_count": m["turn_count"],
             }
             for m in reversed(db.list_memories(uid))
         ],

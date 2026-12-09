@@ -96,6 +96,13 @@ function setPersona(persona) {
   chip.classList.toggle("empathetic", persona === "empathetic");
 }
 
+// 기억의 감정 흐름 / 이어서 물어볼 질문을 덧붙인다
+function appendMemoryDetails(parent, m) {
+  const trend = m.emotion_trend && m.emotion_trend.text;
+  if (trend) parent.appendChild(el("div", "mem-line emo", `💭 감정 흐름: ${trend}`));
+  if (m.follow_up) parent.appendChild(el("div", "mem-line follow", `↪ 다음에 물어볼 것: ${m.follow_up}`));
+}
+
 function renderMemoryList(memories) {
   const list = $("#memoryList");
   list.innerHTML = "";
@@ -107,6 +114,7 @@ function renderMemoryList(memories) {
     const li = el("li");
     li.appendChild(el("div", "date", `${m.date} · 점수 ${m.score}`));
     li.appendChild(el("div", "", m.summary));
+    appendMemoryDetails(li, m);
     const tags = el("div", "tags");
     m.key_topics.forEach((t) => tags.appendChild(el("span", "tag", t)));
     li.appendChild(tags);
@@ -263,6 +271,7 @@ async function endSession() {
       if (m.notable_facts.length) card.appendChild(el("div", "", `기억할 사실: ${m.notable_facts.join(" / ")}`));
       const avg = Object.entries(m.sentiment_avg).map(([k, v]) => `${LABEL[k]} ${v}`).join(" · ");
       card.appendChild(el("div", "", `평균 감정: ${avg}`));
+      appendMemoryDetails(card, m);
     } else {
       addMessage("system", "대화가 없어 저장할 기억이 없어요.");
     }
@@ -536,6 +545,8 @@ async function loadAdmin() {
     head.append(el("span", "", `${m.date} · 상담 #${m.session_id}`), el("span", "", `${m.turn_count}턴`));
     c.appendChild(head);
     c.appendChild(el("p", "", m.summary));
+    if (m.key_quote) c.appendChild(el("div", "mem-line quote", `“${m.key_quote}”`));
+    appendMemoryDetails(c, m);
     const tags = el("div", "tags");
     m.key_topics.forEach((t) => tags.appendChild(el("span", "tag", t)));
     c.appendChild(tags);

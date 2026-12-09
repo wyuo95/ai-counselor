@@ -7,7 +7,7 @@ sample_data/memory_sample.json 의 지난 상담 기억 2개를 DB에 넣는다.
 """
 import json
 
-from counselor import config, db
+from counselor import config, db, sentiment
 
 SAMPLE = config.BASE_DIR / "sample_data" / "memory_sample.json"
 
@@ -26,9 +26,10 @@ def main() -> None:
             conn.execute("UPDATE sessions SET started_at = ?, ended_at = ? WHERE id = ?",
                          (s["date"] + "T20:00:00", s["date"] + "T20:30:00", session_id))
         db.add_memory(user_id, session_id, s["summary"], s["key_topics"], s["notable_facts"],
-                      s["sentiment_avg"], s["turn_count"])
-        with db.connect() as conn:
-            conn.execute("UPDATE memories SET date = ? WHERE session_id = ?", (s["date"], session_id))
+                      s["sentiment_avg"], s["turn_count"],
+                      emotion_trend=sentiment.trend([], s["sentiment_avg"]),
+                      key_quote=s.get("key_quote", ""), follow_up=s.get("follow_up", ""),
+                      date=s["date"])
     print(f"샘플 기억 {len(data['sessions'])}개를 {user_id}에게 넣었어요. 이제 python app.py 로 실행해 보세요.")
 
 

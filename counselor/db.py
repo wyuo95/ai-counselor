@@ -49,9 +49,16 @@ CREATE TABLE IF NOT EXISTS memories (
     notable_facts  TEXT NOT NULL,       -- JSON 리스트
     sentiment_avg  TEXT NOT NULL,       -- JSON 객체
     turn_count     INTEGER DEFAULT 0,
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    emotion_trend  TEXT DEFAULT '',     -- JSON: 가장 큰 감정, 시작→끝 변화
+    key_quote      TEXT DEFAULT '',     -- 사용자가 한 핵심 한마디 (마스킹됨)
+    follow_up      TEXT DEFAULT ''      -- 다음 상담에서 이어서 물어볼 질문
 );
 """
+
+# 예전 버전 DB에 없는 칸을 추가한다 (기존 데이터는 그대로 유지)
+MEMORY_EXTRA_COLUMNS = {"emotion_trend": "TEXT DEFAULT ''", "key_quote": "TEXT DEFAULT ''",
+                        "follow_up": "TEXT DEFAULT ''"}
 
 
 def now() -> str:
@@ -73,6 +80,10 @@ def connect():
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        existing = {r["name"] for r in conn.execute("PRAGMA table_info(memories)")}
+        for name, kind in MEMORY_EXTRA_COLUMNS.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
 
 
 # ── 세션 ──────────────────────────────────────────────
@@ -165,24 +176,50 @@ def get_emotions(session_id: int) -> list[dict]:
 
 # ── 장기 기억 ──────────────────────────────────────────
 def add_memory(user_id: str, session_id: int, summary: str, key_topics: list,
-               notable_facts: list, sentiment_avg: dict, turn_count: int) -> None:
+               notable_facts: list, sentiment_avg: dict, turn_count: int,
+               emotion_trend: dict | None = None, key_quote: str = "",
+               follow_up: str = "", date: str | None = None) -> None:
     with connect() as conn:
         conn.execute(
             """INSERT INTO memories (user_id, session_id, date, summary, key_topics,
-                                     notable_facts, sentiment_avg, turn_count, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (user_id, session_id, datetime.now().strftime("%Y-%m-%d"), summary,
+                                     notable_facts, sentiment_avg, turn_count, created_at,
+                                     emotion_trend, key_quote, follow_up)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (user_id, session_id, date or datetime.now().strftime("%Y-%m-%d"), summary,
              json.dumps(key_topics, ensure_ascii=False),
              json.dumps(notable_facts, ensure_ascii=False),
-             json.dumps(sentiment_avg, ensure_ascii=False), turn_count, now()),
+             json.dumps(sentiment_avg, ensure_ascii=False), turn_count, now(),
+             json.dumps(emotion_trend or {}, ensure_ascii=False), key_quote, follow_up),
         )
+
+
+def update_memory(memory_id: int, **fields) -> None:
+    """기억의 일부 칸만 고친다 (리스트/딕셔너리는 JSON으로 저장)."""
+    allowed = {"summary", "key_topics", "notable_facts", "emotion_trend", "key_quote", "follow_up"}
+    sets, values = [], []
+    for key, value in fields.items():
+        if key not in allowed:
+            continue
+        sets.append(f"{key} = ?")
+        values.append(json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value)
+    if sets:
+        with connect() as conn:
+            conn.execute(f"UPDATE memories SET {', '.join(sets)} WHERE id = ?", (*values, memory_id))
 
 
 def _memory_row(row) -> dict:
     d = dict(row)
     for key in ("key_topics", "notable_facts", "sentiment_avg"):
         d[key] = json.loads(d[key])
+    d["emotion_trend"] = json.loads(d.get("emotion_trend") or "{}")
+    d["key_quote"] = d.get("key_quote") or ""
+    d["follow_up"] = d.get("follow_up") or ""
     return d
+
+
+def all_memories() -> list[dict]:
+    with connect() as conn:
+        return [_memory_row(r) for r in conn.execute("SELECT * FROM memories ORDER BY id")]
 
 
 def list_memories(user_id: str) -> list[dict]:

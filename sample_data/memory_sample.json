@@ -14,6 +14,8 @@
       "sentiment_avg": { "negativity": 0.4, "sadness": 0.3, "anger": 0.05, "anxiety": 0.55, "joy": 0.35 },
       "key_topics": ["A사 면접", "프로젝트 경험", "입사 의지"],
       "notable_facts": ["다음 주 화요일 A사 1차 면접", "팀 프로젝트에서 리더 경험이 있음"],
+      "key_quote": "A사는 정말 꼭 가고 싶은 회사예요",
+      "follow_up": "지난번에 준비하신다던 A사 1차 면접은 어떻게 됐어요?",
       "turn_count": 8
     },
     {
@@ -23,6 +25,8 @@
       "sentiment_avg": { "negativity": 0.8, "sadness": 0.75, "anger": 0.2, "anxiety": 0.45, "joy": 0.05 },
       "key_topics": ["면접 불합격", "실망감", "자책"],
       "notable_facts": ["A사 1차 면접에서 불합격", "주변에 아직 결과를 말하지 못함"],
+      "key_quote": "제가 부족해서 떨어진 것 같아요",
+      "follow_up": "불합격 소식을 듣고 많이 힘드셨을 텐데, 요즘 마음은 좀 어떠세요?",
       "turn_count": 11
     }
   ]

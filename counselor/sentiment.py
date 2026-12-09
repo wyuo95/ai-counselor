@@ -85,6 +85,37 @@ def analyze(text: str) -> tuple[dict, str]:
     return rule_based(text), "rule"
 
 
+EMO_KO = {"sadness": "슬픔·속상함", "anger": "답답함·화", "anxiety": "불안·걱정", "joy": "기쁨·안도"}
+
+
+def trend(rows: list[dict], avg: dict | None = None) -> dict:
+    """세션의 감정 흐름: 가장 컸던 감정, 시작→끝 변화, 가장 힘들었던 턴."""
+    if avg is None:
+        avg = {e: s["avg"] for e, s in stats(rows).items()}
+    candidates = {k: float(avg.get(k, 0)) for k in ("sadness", "anger", "anxiety", "joy")}
+    dominant = max(candidates, key=candidates.get) if candidates else None
+    level = candidates.get(dominant, 0) if dominant else 0
+    if level < 0.2:
+        dominant = None
+
+    change = ""
+    if len(rows) >= 2:
+        diff = rows[-1]["negativity"] - rows[0]["negativity"]
+        change = "better" if diff <= -0.2 else "worse" if diff >= 0.2 else "same"
+
+    parts = [f"가장 큰 감정: {EMO_KO[dominant]} ({level:.2f})" if dominant else "감정 표현이 크지 않음"]
+    if change:
+        parts.append({"better": "대화하며 조금 누그러짐",
+                      "worse": "대화하며 더 힘들어짐",
+                      "same": "비슷한 감정이 이어짐"}[change])
+    if rows:
+        peak = max(rows, key=lambda r: r["negativity"])
+        if peak["negativity"] >= 0.5:
+            parts.append(f"가장 힘들었던 때: {peak['turn']}턴")
+    return {"dominant": dominant, "level": round(level, 2), "change": change,
+            "text": " · ".join(parts)}
+
+
 def stats(rows: list[dict]) -> dict:
     """턴별 감정 기록으로 세션 평균/최저/최고를 계산한다."""
     if not rows:

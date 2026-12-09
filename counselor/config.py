@@ -54,7 +54,7 @@ DEFAULT_USER_ID = os.getenv("DEFAULT_USER_ID", "user_001")
 RECENT_TURNS = _int("RECENT_TURNS", 12)            # M: 단기 기억으로 넣을 최근 턴 수
 TOP_K_MEMORIES = _int("TOP_K_MEMORIES", 5)         # K: 장기 기억으로 넣을 과거 요약 수
 SUMMARY_REFRESH_EVERY = _int("SUMMARY_REFRESH_EVERY", 10)  # N: 몇 턴마다 요약 갱신
-MAX_MEMORY_CHARS = _int("MAX_MEMORY_CHARS", 400)   # 기억 1개당 최대 글자 수 (컨텍스트 상한)
+MAX_MEMORY_CHARS = _int("MAX_MEMORY_CHARS", 600)  # 기억 1개당 최대 글자 수 (컨텍스트 상한)
 
 # ── 감정/페르소나 ──────────────────────────────────────
 EMPATHY_THRESHOLD = _float("EMPATHY_THRESHOLD", 0.7)  # 이 값을 넘으면 공감 모드

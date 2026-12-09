@@ -9,9 +9,8 @@ AI에게 보내는 내용 = 최근 M턴(단기 기억) + 이번 세션 요약 1�
 import json
 import logging
 import re
-from collections import Counter
 
-from . import config, db, llm, safety, sentiment
+from . import config, db, demo, llm, safety, sentiment
 
 log = logging.getLogger("counselor")
 
@@ -21,15 +20,19 @@ SUMMARY_SCHEMA = {
         "summary": {"type": "string"},
         "key_topics": {"type": "array", "items": {"type": "string"}},
         "notable_facts": {"type": "array", "items": {"type": "string"}},
+        "key_quote": {"type": "string"},
+        "follow_up": {"type": "string"},
     },
-    "required": ["summary", "key_topics", "notable_facts"],
+    "required": ["summary", "key_topics", "notable_facts", "key_quote", "follow_up"],
     "additionalProperties": False,
 }
 
 SUMMARY_SYSTEM = """너는 상담 기록 작성자다. 상담 대화를 다음 상담에서 참고할 수 있게 요약하라.
 - summary: 사용자의 상황, 감정, 상담에서 나온 핵심을 2~3문장으로 (사용자 기준 3인칭, 예: "A사 면접 준비 중. 입사 의지가 강함.")
-- key_topics: 핵심 주제 2~5개 (짧은 명사구)
+- key_topics: 핵심 주제 2~5개 (짧은 명사구. "지난번에", "문득" 같은 군말은 넣지 마라)
 - notable_facts: 다음 상담에서 기억해야 할 구체적 사실 0~5개 (예: "다음 주 금요일 A사 2차 면접")
+- key_quote: 사용자가 한 말 중 이 상담을 대표하는 한마디를 그대로 인용 (40자 이내)
+- follow_up: 다음 상담 첫머리에 이어서 물어볼 따뜻한 질문 한 문장 (예: "지난번에 말씀하신 A사 2차 면접은 어떻게 됐어요?")
 [전화번호], [이메일] 같은 가려진 개인정보는 요약에 넣지 마라. 대화에 없는 내용은 지어내지 마라."""
 
 PERSONAS = {
@@ -50,6 +53,10 @@ BASE_SYSTEM = """너는 '마음기록'이라는 AI 카운슬러다. 사용자의
 - 한국어 존댓말, 한 번에 3~6문장. 목록보다 자연스러운 대화체.
 - 의학적 진단, 약 처방, 법률 판단은 하지 않는다. 필요하면 전문가 상담을 권한다.
 - 아래 '지난 상담 기억'에 지금 대화와 관련된 내용이 있으면 "지난번에 ~라고 하셨죠"처럼 자연스럽게 언급한다.
+- 지난 상담의 '감정 흐름'과 비교해 오늘 마음이 어떤지 살피고(예: "지난번보다 조금 편안해 보여요"),
+  여러 상담에 같은 감정이 이어지면 그 흐름을 부드럽게 짚어 준다.
+- '다음에 물어볼 것'이 아직 대화에 나오지 않았다면 적절한 때에 이어서 물어본다.
+- 사용자가 "지난번에 무슨 얘기 했지?"처럼 물으면 기억을 바탕으로 날짜, 한 말, 감정을 구체적으로 답한다.
 - 기억에 없는 과거 사실을 지어내지 않는다.
 - [전화번호], [이메일], [주소] 등은 개인정보 보호를 위해 가려진 것이다. 원래 값을 묻지 않는다.
 - 자해·자살 위험이 느껴지면 공감과 함께 109(자살예방 상담전화) 같은 도움을 안내한다."""
@@ -87,8 +94,10 @@ def _format_memories(memories: list[dict]) -> str:
     lines = []
     for m in memories:
         facts = "; ".join(m["notable_facts"]) or "-"
+        trend = (m.get("emotion_trend") or {}).get("text", "-")
         line = (f"- [{m['date']}] {m['summary']} | 주제: {', '.join(m['key_topics'])} "
-                f"| 기억할 사실: {facts}")
+                f"| 한 말: \"{m.get('key_quote') or '-'}\" | 감정 흐름: {trend} "
+                f"| 기억할 사실: {facts} | 다음에 물어볼 것: {m.get('follow_up') or '-'}")
         lines.append(line[: config.MAX_MEMORY_CHARS])
     return "\n".join(lines)
 
@@ -149,21 +158,9 @@ def _dialogue_text(messages: list[dict], limit: int = 40) -> str:
     return "\n".join(f"{who[m['role']]}: {m['content']}" for m in messages[-limit:])
 
 
-def _demo_summary(messages: list[dict]) -> dict:
-    """데모 모드용 간단 요약 (AI 없이 규칙으로)."""
-    user_msgs = [m["content"] for m in messages if m["role"] == "user"]
-    stop = {"그리고", "그래서", "근데", "너무", "정말", "진짜", "오늘", "그냥", "나는", "내가", "저는",
-            "제가", "있어", "했어", "같아", "어떻게", "때문에", "이야기", "생각"}
-    words = [w for w in re.findall(r"[가-힣A-Za-z]{2,}", " ".join(user_msgs)) if w not in stop]
-    topics = [w for w, _ in Counter(words).most_common(4)]
-    summary = " / ".join(u[:60] for u in user_msgs[:3])
-    facts = [u[:50] for u in user_msgs if re.search(r"\d|다음|내일|이번", u)][:3]
-    return {"summary": f"사용자 이야기: {summary}", "key_topics": topics, "notable_facts": facts}
-
-
 def summarize(messages: list[dict], previous: str = "") -> dict:
     if config.DEMO_MODE:
-        return _demo_summary(messages)
+        return demo.summarize(messages)
     text = ""
     if previous:
         text += f"[이전 요약]\n{previous}\n\n"
@@ -172,7 +169,7 @@ def summarize(messages: list[dict], previous: str = "") -> dict:
         return llm.json_call(SUMMARY_SYSTEM, text, SUMMARY_SCHEMA)
     except Exception as e:
         log.warning("[Summary] AI 요약 실패, 규칙 기반으로 대체: %s", e)
-        return _demo_summary(messages)
+        return demo.summarize(messages)
 
 
 def maybe_refresh_summary(session_id: int, turn: int) -> bool:
@@ -201,41 +198,71 @@ def end_session(session_id: int, user_id: str) -> dict | None:
         return None
 
     data = summarize(messages, _rolling_summary_text(session))
-    stats = sentiment.stats(db.get_emotions(session_id))
+    rows = db.get_emotions(session_id)
+    stats = sentiment.stats(rows)
     sentiment_avg = {e: s["avg"] for e, s in stats.items()}
+    trend = sentiment.trend(rows)
     db.add_memory(user_id, session_id, data["summary"], data["key_topics"],
-                  data["notable_facts"], sentiment_avg, turn_count)
-    log.info("[Memory] 세션 %d 종료 → 기억 저장: %s", session_id, data["key_topics"])
-    return {**data, "sentiment_avg": sentiment_avg, "turn_count": turn_count}
+                  data["notable_facts"], sentiment_avg, turn_count,
+                  emotion_trend=trend, key_quote=data.get("key_quote", ""),
+                  follow_up=data.get("follow_up", ""))
+    log.info("[Memory] 세션 %d 종료 → 기억 저장: %s / %s", session_id, data["key_topics"], trend["text"])
+    return {**data, "sentiment_avg": sentiment_avg, "emotion_trend": trend, "turn_count": turn_count}
+
+
+def backfill_memories() -> int:
+    """예전 버전에서 저장된 기억에 감정 흐름·핵심 한마디·이어서 물어볼 질문을 채운다."""
+    updated = 0
+    for m in db.all_memories():
+        if m["emotion_trend"] and m["follow_up"]:
+            continue
+        rows = db.get_emotions(m["session_id"])
+        fields = {"emotion_trend": sentiment.trend(rows, None if rows else m["sentiment_avg"])}
+        messages = [x for x in db.get_messages(m["session_id"]) if x["turn"] > 0]
+        if messages:
+            d = demo.summarize(messages)
+            if m["summary"].startswith("사용자 이야기:"):  # 예전 규칙 요약이면 새 규칙으로 다시
+                fields.update(summary=d["summary"], key_topics=d["key_topics"],
+                              notable_facts=d["notable_facts"])
+            fields["key_quote"] = m["key_quote"] or d["key_quote"]
+            fields["follow_up"] = m["follow_up"] or d["follow_up"]
+        elif not m["follow_up"]:
+            topic = m["key_topics"][0] if m["key_topics"] else "지난"
+            fields["follow_up"] = f"지난번 {topic} 이야기는 그 뒤로 좀 어떠세요?"
+        db.update_memory(m["id"], **fields)
+        updated += 1
+    if updated:
+        log.info("[Memory] 예전 기억 %d개에 감정 흐름/이어서 물어볼 질문 추가", updated)
+    return updated
 
 
 # ── 새 세션 첫 인사 ─────────────────────────────────────
 GREETING_SYSTEM = """너는 AI 카운슬러 '마음기록'이다. 새 상담을 시작하며 첫 인사를 한다.
-아래 지난 상담 기억 중 가장 최근이거나 중요한 이야기를 구체적으로 언급하며 안부를 물어라.
-예: "다시 와 주셨네요. 지난번에 A사 면접 준비하신다고 하셨는데, 어떻게 되셨어요?"
-한국어 존댓말 2~3문장. 기억에 없는 내용은 지어내지 마라."""
+아래 지난 상담 기억(최신순)을 보고, 지난 상담에서 이어지는 느낌이 나도록 인사하라.
+1) 가장 최근 상담에서 사용자가 한 말이나 상황을 구체적으로 언급한다.
+2) 그때의 감정과 감정 흐름을 짚는다. 여러 상담에 같은 감정이 이어지고 있으면 그것도 부드럽게 말한다.
+3) '다음에 물어볼 것'으로 안부를 물으며 끝낸다.
+예: "다시 와 주셨네요. 지난번에 A사 면접에서 떨어져 많이 속상하다고 하셨죠. 그래도 이야기를 나누며 조금 마음이 풀리신 것 같았어요. 그 뒤로 마음은 좀 어떠세요?"
+한국어 존댓말 2~4문장. 기억에 없는 내용은 지어내지 마라."""
 
 
 def greeting(user_id: str) -> tuple[str, list[dict]]:
     memories = select_memories(user_id, "")
+    latest_first = sorted(memories, key=lambda m: m["id"], reverse=True)
     if not memories:
         text = ("안녕하세요, 마음기록이에요. 오늘 어떤 이야기를 나누고 싶으세요? "
                 "편하게 마음속 이야기를 들려주세요.")
     elif config.DEMO_MODE:
-        latest = memories[0]
-        topic = latest["key_topics"][0] if latest["key_topics"] else "지난 이야기"
-        text = (f"다시 와 주셨네요. 지난번({latest['date']})에 '{topic}' 이야기를 나눴었죠. "
-                "그 뒤로 어떻게 지내셨어요?")
+        text = demo.greeting(latest_first)
     else:
         try:
             text, _ = llm.chat(GREETING_SYSTEM, [{
                 "role": "user",
-                "content": f"[지난 상담 기억]\n{_format_memories(memories)}\n\n첫 인사를 해 줘.",
+                "content": f"[지난 상담 기억 (최신순)]\n{_format_memories(latest_first)}\n\n첫 인사를 해 줘.",
             }])
         except llm.LLMError as e:
             log.warning("[Greeting] AI 인사 실패: %s", e)
             text = ""
         if not text:
-            topic = memories[0]["key_topics"][0] if memories[0]["key_topics"] else "지난 이야기"
-            text = f"다시 와 주셨네요. 지난번에 나눈 '{topic}' 이야기는 그 뒤로 어떻게 되셨어요?"
+            text = demo.greeting(latest_first)
     return f"{text}\n\n※ {safety.DISCLAIMER}", memories
