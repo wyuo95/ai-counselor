@@ -117,6 +117,8 @@ function showLoggedOut(message = "") {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem("sessionId");
   clearTimeout(state.idleTimer);
+  cancelVoice();
+  $("#voiceMode").checked = voice.mode = false;
   state.sessionId = null;
   state.user = null;
   state.busy = false;
@@ -205,6 +207,8 @@ function setSessionUI(active) {
   $("#input").disabled = !active;
   $("#sendBtn").disabled = !active;
   $("#endBtn").disabled = !active;
+  $("#micBtn").disabled = !active || !SpeechRec;
+  if (!active) cancelVoice();
   $("#startBtn").textContent = active ? "새 상담으로 바꾸기" : "새 상담 시작";
   if (active) $("#input").focus();
 }
@@ -293,6 +297,7 @@ async function startSession() {
     $("#messages").innerHTML = "";
     addMessage("system", `상담 #${data.session_id} 시작 · ${new Date().toLocaleString("ko-KR")}`);
     addMessage("assistant", data.greeting);
+    speakReply(data.greeting);
     $("#sessionLabel").textContent = `상담 #${data.session_id} 진행 중`;
     renderMemoryList(data.memories_used);
     setPersona("default");
@@ -357,6 +362,7 @@ async function sendMessage() {
     }
     const meta = data.persona === "empathetic" ? "공감 모드로 답했어요" : "";
     addMessage("assistant", data.reply, { persona: data.persona, crisis: data.crisis, meta });
+    speakReply(data.reply);
     if (data.summary_refreshed) addMessage("system", `대화가 길어져 이번 상담 요약을 갱신했어요 (${data.turn}턴)`);
     if (data.reminder) loadReminders();
     setPersona(data.persona);
@@ -365,6 +371,7 @@ async function sendMessage() {
   } catch (e) {
     showTyping(false);
     addMessage("error", e.message);
+    if (voice.mode) listenSoon(); // 음성 대화 중 오류가 나도 다시 들을 수 있게
   } finally {
     state.busy = false;
     $("#sendBtn").disabled = !state.sessionId;
@@ -823,6 +830,171 @@ async function showTranscript(id) {
 }
 
 $("#refreshAdmin").addEventListener("click", loadAdmin);
+
+// ── 음성 대화 (브라우저 내장 음성 인식 STT · 음성 합성 TTS) ───────────
+// PyTorch나 모델 파일을 따로 설치하지 않고, 크롬/엣지에 들어 있는 기능을 쓴다.
+// 주의: 크롬/엣지의 음성 인식은 말소리를 브라우저 회사 서버로 보내 글자로 바꾼다.
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const synth = window.speechSynthesis;
+const voice = { rec: null, listening: false, mode: false, speak: false, retries: 0, base: "" };
+
+function setVoiceStatus(text) { $("#voiceStatus").textContent = text; }
+
+function koVoice() {
+  return synth ? synth.getVoices().find((v) => v.lang && v.lang.toLowerCase().startsWith("ko")) : null;
+}
+
+// 소리로 읽기 좋게 다듬는다 (안내 문구·기호 제거)
+function speakable(text) {
+  return text
+    .split("\n\n※")[0]
+    .replace(/\(데모 모드 답변이에요[^)]*\)/g, "")
+    .replace(/[•☎⏰💭↪🔒]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cancelVoice() {
+  voice.listening = false;
+  if (voice.rec) { try { voice.rec.abort(); } catch { /* 이미 멈춤 */ } }
+  if (synth) synth.cancel();
+  $("#micBtn").classList.remove("listening");
+}
+
+function speakReply(text, done) {
+  const next = done || (() => voice.mode && listenSoon());
+  if (!synth || !voice.speak) return done ? done() : (voice.mode && listenSoon());
+  try {
+    synth.cancel();
+    const chunks = (speakable(text).match(/[^.!?。\n]+[.!?。]?/g) || []).map((c) => c.trim()).filter(Boolean);
+    if (!chunks.length) return next();
+    chunks.forEach((chunk, i) => {
+      const u = new SpeechSynthesisUtterance(chunk);
+      u.lang = "ko-KR";
+      const v = koVoice();
+      if (v) u.voice = v;
+      if (i === chunks.length - 1) u.onend = u.onerror = () => { setVoiceStatus(""); next(); };
+      synth.speak(u);
+    });
+    setVoiceStatus("🔊 답변을 읽는 중…");
+  } catch {
+    // 읽어 주기가 안 돼도 대화는 글자로 계속 된다
+    setVoiceStatus("이 브라우저에서는 답변을 소리로 읽지 못했어요.");
+    next();
+  }
+}
+
+function listenSoon() {
+  if (voice.mode && state.sessionId && !state.busy) setTimeout(startListening, 300);
+}
+
+function startListening() {
+  if (!SpeechRec || !state.sessionId || state.busy || voice.listening) return;
+  if (!localStorage.getItem("voicePrivacyOk")) {
+    if (!confirm("음성 입력은 브라우저(크롬/엣지)가 내 말소리를 외부 서버로 보내 글자로 바꿔요.\n상담 내용이 그 회사로 전달될 수 있어요. 계속할까요?")) {
+      $("#voiceMode").checked = voice.mode = false;
+      return;
+    }
+    localStorage.setItem("voicePrivacyOk", "1");
+  }
+  if (synth) synth.cancel(); // AI 목소리를 마이크가 다시 듣지 않게
+  const rec = new SpeechRec();
+  rec.lang = "ko-KR";
+  rec.interimResults = true;
+  rec.continuous = false;
+  voice.rec = rec;
+  voice.base = $("#input").value ? $("#input").value.trim() + " " : "";
+  let finalText = "";
+  rec.onstart = () => {
+    voice.listening = true;
+    $("#micBtn").classList.add("listening");
+    setVoiceStatus("🎤 듣고 있어요… 말씀해 주세요");
+  };
+  rec.onresult = (ev) => {
+    let interim = "";
+    finalText = "";
+    for (let i = 0; i < ev.results.length; i++) {
+      (ev.results[i].isFinal ? (finalText += ev.results[i][0].transcript) : (interim += ev.results[i][0].transcript));
+    }
+    $("#input").value = voice.base + finalText + interim;
+  };
+  rec.onerror = (ev) => {
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+      setVoiceStatus("마이크 사용이 막혀 있어요. 주소창의 마이크 아이콘에서 허용해 주세요.");
+      $("#voiceMode").checked = voice.mode = false;
+    } else if (ev.error === "no-speech") {
+      setVoiceStatus("말소리가 들리지 않았어요.");
+    } else if (ev.error !== "aborted") {
+      setVoiceStatus(`음성 인식 오류: ${ev.error}`);
+    }
+  };
+  rec.onend = () => {
+    const wasListening = voice.listening;
+    voice.listening = false;
+    $("#micBtn").classList.remove("listening");
+    if (!wasListening || !state.sessionId) return;
+    const text = $("#input").value.trim();
+    if (finalText && voice.mode) {
+      voice.retries = 0;
+      sendMessage();           // 음성 대화 모드: 말이 끝나면 바로 보낸다
+    } else if (finalText) {
+      setVoiceStatus("글자로 바뀐 내용을 확인하고 '보내기'를 눌러 주세요.");
+    } else if (voice.mode && voice.retries < 2) {
+      voice.retries += 1;      // 말이 없었으면 두 번까지 다시 듣는다
+      listenSoon();
+    } else if (voice.mode) {
+      $("#voiceMode").checked = voice.mode = false;
+      setVoiceStatus("한동안 말소리가 없어 음성 대화 모드를 껐어요.");
+    } else if (!text) {
+      setVoiceStatus("");
+    }
+  };
+  try {
+    rec.start();
+  } catch {
+    setVoiceStatus("음성 인식을 시작하지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+  }
+}
+
+$("#micBtn").addEventListener("click", () => {
+  if (voice.listening) { voice.rec.stop(); return; } // 다시 누르면 말하기를 마친 것으로 본다
+  startListening();
+});
+$("#voiceMode").addEventListener("change", (e) => {
+  voice.mode = e.target.checked;
+  voice.retries = 0;
+  if (voice.mode) {
+    $("#speakToggle").checked = voice.speak = true;
+    $("#speakToggle").disabled = true;
+    if (state.sessionId && !state.busy) startListening();
+  } else {
+    $("#speakToggle").disabled = false;
+    cancelVoice();
+    setVoiceStatus("");
+  }
+});
+$("#speakToggle").addEventListener("change", (e) => {
+  voice.speak = e.target.checked;
+  localStorage.setItem("speakOn", voice.speak ? "1" : "");
+  if (!voice.speak && synth) synth.cancel();
+  setVoiceStatus("");
+});
+
+function initVoice() {
+  if (synth) synth.onvoiceschanged = () => {}; // 목소리 목록은 비동기로 채워진다
+  $("#micBtn").hidden = !SpeechRec;
+  if (!SpeechRec) {
+    $("#voiceMode").disabled = true;
+    setVoiceStatus("이 브라우저는 음성 입력을 지원하지 않아요. 크롬이나 엣지에서 열어 보세요. (글자 입력은 그대로 쓸 수 있어요)");
+  }
+  if (!synth) {
+    $("#speakToggle").disabled = true;
+    $("#voiceMode").disabled = true;
+  } else if (localStorage.getItem("speakOn")) {
+    $("#speakToggle").checked = voice.speak = true;
+  }
+}
+initVoice();
 
 // ── 알림 예약 ─────────────────────────────────────────
 let inboxTimer = null;

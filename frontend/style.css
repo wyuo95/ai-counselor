@@ -192,6 +192,16 @@ button, select, textarea { font: inherit; }
 .transcript { display: flex; flex-direction: column; gap: 8px; }
 .transcript .msg { font-size: 14px; }
 
+/* ── 음성 대화 ── */
+.voice-bar {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 8px 16px;
+  border-bottom: 1px solid var(--line); background: #fafaf7; font-size: 13px;
+}
+.voice-bar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.voice-bar .hint { margin: 0; }
+#micBtn.listening { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); animation: pulse 1.2s infinite; }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(179, 38, 30, .35); } 50% { box-shadow: 0 0 0 6px rgba(179, 38, 30, 0); } }
+
 /* ── 알림 예약 ── */
 .reminder-form { display: flex; flex-direction: column; gap: 6px; }
 .reminder-form input { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; outline: none; }

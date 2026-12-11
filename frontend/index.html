@@ -40,9 +40,15 @@
           <button id="endBtn" class="btn" disabled>상담 종료 · 기억 저장</button>
         </div>
       </div>
+      <div id="voiceBar" class="voice-bar">
+        <label title="내 목소리로 말하면 글자로 바뀌어 전송되고, AI 답변은 소리로 읽어 줘요"><input type="checkbox" id="voiceMode" /> 🗣 음성 대화 모드</label>
+        <label title="AI 답변을 소리로 읽어 줘요"><input type="checkbox" id="speakToggle" /> 🔊 답변 읽어주기</label>
+        <span id="voiceStatus" class="hint"></span>
+      </div>
       <div id="messages" class="messages" aria-live="polite"></div>
       <form id="composer" class="composer">
         <textarea id="input" rows="2" placeholder="마음속 이야기를 편하게 적어 주세요 (Enter 전송, Shift+Enter 줄바꿈)" disabled></textarea>
+        <button id="micBtn" class="btn" type="button" disabled title="눌러서 말하기 (다시 누르면 멈춤)" aria-label="음성으로 입력">🎤</button>
         <button id="sendBtn" class="btn primary" type="submit" disabled>보내기</button>
       </form>
     </section>
