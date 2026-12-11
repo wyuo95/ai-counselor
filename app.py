@@ -3,15 +3,17 @@
 실행: python app.py  →  브라우저에서 http://127.0.0.1:8000
 화면(frontend 폴더)과 API를 한 서버(한 주소)에서 함께 제공한다.
 """
+import asyncio
 import logging
-from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from counselor import auth, config, db, demo, llm, memory, pii, safety, sentiment
+from counselor import auth, config, db, demo, llm, memory, pii, reminders, safety, sentiment
 
 # ── 로그: 터미널 + data/counselor.log 파일 ────────────────
 config.STORAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -26,7 +28,15 @@ logging.basicConfig(
 )
 log = logging.getLogger("counselor")
 
-app = FastAPI(title="AI 카운슬러 마음기록")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """서버가 켜져 있는 동안 '시간이 된 알림'을 확인하는 감시 루프를 함께 돌린다."""
+    watcher = asyncio.create_task(reminders.run_scheduler())
+    yield
+    watcher.cancel()
+
+
+app = FastAPI(title="AI 카운슬러 마음기록", lifespan=lifespan)
 db.init_db()
 auth.ensure_demo_account()
 memory.backfill_memories()
@@ -44,6 +54,11 @@ class MemoryEdit(BaseModel):
     notable_facts: list[str] | None = None
     key_quote: str | None = None
     follow_up: str | None = None
+
+
+class ReminderRequest(BaseModel):
+    due_at: str          # "2026-12-12T20:00" (브라우저 시간 = 서버 시간)
+    note: str = ""
 
 
 class Credentials(BaseModel):
@@ -117,6 +132,23 @@ def me(user: dict = Depends(current_user)):
 
 
 # ── API ──────────────────────────────────────────────
+def _reminder_from_chat(user_id: str, masked: str, parsed: tuple) -> tuple[str, dict | None]:
+    """채팅 속 알림 요청을 예약하고, 사용자에게 보여줄 확인 문장을 만든다."""
+    kind, due = parsed
+    if kind == "past":
+        return ("그 시간은 이미 지나 버렸어요. 앞으로의 시간으로 다시 알려 주세요. "
+                "예: '내일 저녁 8시에 다시 알려줘', '30분 뒤에 알려줘'"), None
+    if db.count_pending_reminders(user_id) >= config.MAX_PENDING_REMINDERS:
+        return f"예약해 둔 알림이 이미 {config.MAX_PENDING_REMINDERS}개예요. 오른쪽 '알림 예약'에서 몇 개를 취소한 뒤 다시 말씀해 주세요.", None
+    if due > datetime.now() + timedelta(days=60):
+        return "알림은 60일 안에서만 예약할 수 있어요.", None
+    row = db.add_reminder(user_id, due.isoformat(timespec="seconds"), masked[:100])
+    log.info("[Reminder] 채팅으로 알림 #%d 예약 due=%s", row["id"], row["due_at"])
+    return (f"⏰ 알겠어요. {reminders.describe(due)}에 제가 먼저 말을 걸게요. "
+            "서버(이 프로그램)가 켜져 있고 이 화면이 열려 있으면 바로 알려 드려요. "
+            "오른쪽 '알림 예약'에서 확인하거나 취소할 수 있어요."), row
+
+
 @app.get("/api/status")
 def status():
     return {
@@ -167,6 +199,8 @@ def chat(req: ChatRequest, user: dict = Depends(current_user)):
     masked, pii_rules = pii.mask(text)
     # 2) 위기 표현 감지 (규칙)
     crisis_words = safety.detect_crisis(text)
+    # 2-b) "내일 저녁 8시에 다시 알려줘" 같은 알림 요청 감지 (위기 상황이면 알림보다 안전 응답이 먼저)
+    reminder_req = None if crisis_words else reminders.parse_request(masked, datetime.now())
     # 3) 저장 + 감정 분석
     turn = db.count_user_turns(sid) + 1
     db.add_message(sid, turn, "user", masked)
@@ -181,9 +215,11 @@ def chat(req: ChatRequest, user: dict = Depends(current_user)):
     system, messages, info, memories = memory.build_context(sid, user_id, masked, persona)
 
     # 6) 답변 생성
-    usage, error = {}, None
+    usage, error, reminder = {}, None, None
     if crisis:
         reply = safety.SAFETY_RESPONSE
+    elif reminder_req:
+        reply, reminder = _reminder_from_chat(user_id, masked, reminder_req)
     elif config.DEMO_MODE:
         reply = demo.reply(masked, persona, memories, turn, scores["negativity"])
         reply += "\n\n(데모 모드 답변이에요. .env에 API 키를 넣으면 실제 AI가 답해요.)"
@@ -232,6 +268,7 @@ def chat(req: ChatRequest, user: dict = Depends(current_user)):
         "crisis": crisis,
         "pii_rules": pii_rules,
         "summary_refreshed": refreshed,
+        "reminder": reminder,
         "logs": logs,
     }
 
@@ -266,6 +303,53 @@ def _memory_haystack(m: dict) -> str:
              " ".join(m["key_topics"]), " ".join(m["notable_facts"]),
              (m.get("emotion_trend") or {}).get("text", "")]
     return " ".join(parts).lower()
+
+
+# ── 알림 예약 ────────────────────────────────────────────
+@app.post("/api/reminders")
+def create_reminder(req: ReminderRequest, user: dict = Depends(current_user)):
+    try:
+        due = datetime.fromisoformat(req.due_at)
+    except ValueError:
+        raise HTTPException(400, "알림 시각 형식이 올바르지 않아요.")
+    if due.tzinfo is not None:
+        due = due.astimezone().replace(tzinfo=None)
+    due = due.replace(second=0, microsecond=0)
+    if due <= datetime.now():
+        raise HTTPException(400, "지나간 시각에는 예약할 수 없어요. 앞으로의 시각을 골라 주세요.")
+    if due > datetime.now() + timedelta(days=60):
+        raise HTTPException(400, "알림은 60일 안에서만 예약할 수 있어요.")
+    if db.count_pending_reminders(user["user_id"]) >= config.MAX_PENDING_REMINDERS:
+        raise HTTPException(400, f"예약해 둔 알림이 이미 {config.MAX_PENDING_REMINDERS}개예요. 몇 개를 취소해 주세요.")
+    note = pii.mask(req.note.strip())[0][:100]  # 메모에도 개인정보 마스킹
+    row = db.add_reminder(user["user_id"], due.isoformat(timespec="seconds"), note)
+    log.info("[Reminder] 알림 #%d 예약 user=%s due=%s", row["id"], user["user_id"], row["due_at"])
+    return row
+
+
+@app.get("/api/reminders")
+def list_reminders(user: dict = Depends(current_user)):
+    return db.list_reminders(user["user_id"])
+
+
+@app.get("/api/reminders/inbox")
+def reminder_inbox(user: dict = Depends(current_user)):
+    """시간이 되어 도착했지만 아직 화면에서 확인하지 않은 알림."""
+    return db.unseen_reminders(user["user_id"])
+
+
+@app.post("/api/reminders/{reminder_id}/seen")
+def reminder_seen(reminder_id: int, user: dict = Depends(current_user)):
+    db.mark_reminder_seen(reminder_id, user["user_id"])
+    return {"ok": True}
+
+
+@app.delete("/api/reminders/{reminder_id}")
+def cancel_reminder(reminder_id: int, user: dict = Depends(current_user)):
+    if not db.cancel_reminder(reminder_id, user["user_id"]):
+        raise HTTPException(404, "취소할 수 있는 알림이 없어요. (이미 도착했거나 없는 알림)")
+    log.info("[Reminder] 알림 #%d 취소", reminder_id)
+    return {"ok": True}
 
 
 @app.get("/api/memories")

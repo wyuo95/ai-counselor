@@ -358,6 +358,7 @@ async function sendMessage() {
     const meta = data.persona === "empathetic" ? "공감 모드로 답했어요" : "";
     addMessage("assistant", data.reply, { persona: data.persona, crisis: data.crisis, meta });
     if (data.summary_refreshed) addMessage("system", `대화가 길어져 이번 상담 요약을 갱신했어요 (${data.turn}턴)`);
+    if (data.reminder) loadReminders();
     setPersona(data.persona);
     renderEmotionBars(data.emotion);
     $("#logBox").textContent = data.logs.join("\n");
@@ -822,5 +823,132 @@ async function showTranscript(id) {
 }
 
 $("#refreshAdmin").addEventListener("click", loadAdmin);
+
+// ── 알림 예약 ─────────────────────────────────────────
+let inboxTimer = null;
+
+function pad(n) { return String(n).padStart(2, "0"); }
+function toLocalInput(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fmtDue(iso) {
+  const d = new Date(iso);
+  const h = d.getHours();
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${h < 12 ? "오전" : "오후"} ${h % 12 || 12}시${d.getMinutes() ? ` ${d.getMinutes()}분` : ""}`;
+}
+
+function resetReminderInput() {
+  const soon = new Date(Date.now() + 10 * 60 * 1000); // 기본값: 10분 뒤
+  $("#reminderTime").min = toLocalInput(new Date());
+  $("#reminderTime").value = toLocalInput(soon);
+}
+
+async function loadReminders() {
+  const list = $("#reminderList");
+  let rows;
+  try {
+    rows = await api("/api/reminders");
+  } catch { return; }
+  list.innerHTML = "";
+  if (!rows.length) {
+    list.appendChild(el("li", "empty", "예약한 알림이 없어요"));
+    return;
+  }
+  rows.forEach((r) => {
+    const li = el("li");
+    const row = el("div", "row");
+    const left = el("div");
+    left.appendChild(el("span", "when", fmtDue(r.due_at)));
+    left.appendChild(document.createTextNode(" "));
+    left.appendChild(el("span", `state ${r.status}`, r.status === "sent" ? "도착함" : "대기 중"));
+    row.appendChild(left);
+    if (r.status === "pending") {
+      const cancel = el("button", "btn small", "취소");
+      cancel.addEventListener("click", async () => {
+        try {
+          await api(`/api/reminders/${r.id}`, { method: "DELETE" });
+        } catch (e) {
+          alert(e.message);
+        }
+        loadReminders();
+      });
+      row.appendChild(cancel);
+    }
+    li.appendChild(row);
+    if (r.note) li.appendChild(el("div", "body", `메모: ${r.note}`));
+    if (r.status === "sent" && r.message) li.appendChild(el("div", "body", r.message));
+    list.appendChild(li);
+  });
+}
+
+function showToast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => (t.hidden = true), 12000);
+}
+$("#toast").addEventListener("click", () => ($("#toast").hidden = true));
+
+// 서버가 먼저 보낸(시간이 된) 알림을 가져와 화면에 보여준다
+async function checkInbox() {
+  if (!state.user) return;
+  let items;
+  try {
+    items = await api("/api/reminders/inbox");
+  } catch { return; }
+  for (const r of items) {
+    addMessage("assistant", r.message, { meta: "⏰ 예약해 둔 알림이에요" }).classList.add("reminder");
+    showToast(r.message);
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification("마음기록 알림", { body: r.message.slice(0, 120) });
+    }
+    if (typeof speakReply === "function") speakReply(r.message);
+    try {
+      await api(`/api/reminders/${r.id}/seen`, { method: "POST" });
+    } catch { /* 다음 확인 때 다시 시도 */ }
+  }
+  if (items.length) loadReminders();
+}
+
+$("#reminderForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("#reminderMsg");
+  msg.textContent = "";
+  try {
+    const r = await api("/api/reminders", {
+      method: "POST",
+      body: JSON.stringify({ due_at: $("#reminderTime").value, note: $("#reminderNote").value }),
+    });
+    msg.textContent = `✔ ${fmtDue(r.due_at)}에 알려 드릴게요.`;
+    $("#reminderNote").value = "";
+    resetReminderInput();
+    loadReminders();
+  } catch (ex) {
+    msg.textContent = ex.message;
+  }
+});
+
+function updateNotifyButton() {
+  $("#notifyBtn").hidden = !("Notification" in window) || Notification.permission !== "default";
+}
+$("#notifyBtn").addEventListener("click", async () => {
+  await Notification.requestPermission();
+  updateNotifyButton();
+});
+
+document.addEventListener("app:login", () => {
+  resetReminderInput();
+  updateNotifyButton();
+  loadReminders();
+  checkInbox(); // 꺼져 있는 동안 도착한 알림도 바로 보여준다
+  clearInterval(inboxTimer);
+  inboxTimer = setInterval(checkInbox, 10000);
+});
+document.addEventListener("app:logout", () => {
+  clearInterval(inboxTimer);
+  $("#reminderList").innerHTML = '<li class="empty">예약한 알림이 없어요</li>';
+  $("#reminderMsg").textContent = "";
+});
 
 init();

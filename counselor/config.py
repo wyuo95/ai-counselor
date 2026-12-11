@@ -54,6 +54,10 @@ DEFAULT_USER_ID = os.getenv("DEFAULT_USER_ID", "user_001")
 DEMO_USERNAME = os.getenv("DEMO_USERNAME", "demo")
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "demo1234")
 
+# ── 알림 ────────────────────────────────────────────────
+REMINDER_CHECK_SECONDS = _int("REMINDER_CHECK_SECONDS", 5)  # 몇 초마다 "시간이 된 알림"을 확인할지
+MAX_PENDING_REMINDERS = _int("MAX_PENDING_REMINDERS", 20)   # 사용자 1명이 예약해 둘 수 있는 알림 수
+
 # ── 토큰(기억) 정책 ────────────────────────────────────
 RECENT_TURNS = _int("RECENT_TURNS", 12)            # M: 단기 기억으로 넣을 최근 턴 수
 TOP_K_MEMORIES = _int("TOP_K_MEMORIES", 5)         # K: 장기 기억으로 넣을 과거 요약 수

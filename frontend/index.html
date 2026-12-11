@@ -53,6 +53,18 @@
         <p class="hint" id="policyHint"></p>
         <ul id="memoryList" class="memory-mini"><li class="empty">상담을 시작하면 표시돼요</li></ul>
       </div>
+      <div class="panel" id="reminderPanel">
+        <h2>⏰ 알림 예약</h2>
+        <p class="hint">정한 시간이 되면 AI가 먼저 말을 걸어요. 대화창에 <b>"내일 저녁 8시에 다시 알려줘"</b>처럼 말해도 돼요. (이 프로그램이 켜져 있는 동안 동작)</p>
+        <form id="reminderForm" class="reminder-form">
+          <input id="reminderTime" type="datetime-local" required aria-label="알림 시각" />
+          <input id="reminderNote" type="text" maxlength="100" placeholder="메모 (선택) 예: 면담 끝나고 이야기하기" aria-label="알림 메모" />
+          <button class="btn small primary" type="submit">예약</button>
+        </form>
+        <p id="reminderMsg" class="hint"></p>
+        <button id="notifyBtn" class="btn small" hidden>🔔 브라우저 알림 켜기</button>
+        <ul id="reminderList" class="reminder-list"><li class="empty">예약한 알림이 없어요</li></ul>
+      </div>
       <div class="panel">
         <h2>방금 메시지의 감정</h2>
         <div id="emotionBars" class="emotion-bars"><p class="empty">메시지를 보내면 표시돼요</p></div>
@@ -104,6 +116,8 @@
       <div id="transcript" class="transcript"></div>
     </div>
   </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <!-- ── 로그인 / 회원가입 ── -->
   <div id="authOverlay" class="auth-overlay" hidden>

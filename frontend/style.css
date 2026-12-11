@@ -192,6 +192,25 @@ button, select, textarea { font: inherit; }
 .transcript { display: flex; flex-direction: column; gap: 8px; }
 .transcript .msg { font-size: 14px; }
 
+/* ── 알림 예약 ── */
+.reminder-form { display: flex; flex-direction: column; gap: 6px; }
+.reminder-form input { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; outline: none; }
+.reminder-form input:focus { border-color: var(--brand); }
+.reminder-list { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.reminder-list li:not(.empty) { font-size: 13px; padding: 8px 10px; border-radius: 10px; background: var(--page); line-height: 1.5; }
+.reminder-list .when { font-weight: 600; }
+.reminder-list .state { font-size: 11px; color: var(--ink-2); }
+.reminder-list .state.sent { color: var(--brand); }
+.reminder-list .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.reminder-list .body { white-space: pre-wrap; margin-top: 4px; color: var(--ink-2); font-size: 12.5px; }
+.toast {
+  position: fixed; right: 20px; bottom: 20px; z-index: 60; max-width: 360px; background: var(--ink); color: #fff;
+  border-radius: 12px; padding: 12px 16px; font-size: 14px; line-height: 1.5; white-space: pre-wrap;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2); cursor: pointer;
+}
+.toast[hidden] { display: none; }
+.msg.reminder { background: #fff7e0; border: 1px solid #f0dcb4; }
+
 /* ── 기억 검색 / 편집 ── */
 .search { flex: 0 1 260px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; font: inherit; outline: none; background: var(--surface); }
 .search:focus { border-color: var(--brand); }
