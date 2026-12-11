@@ -7,11 +7,11 @@ import logging
 from datetime import datetime
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from counselor import config, db, demo, llm, memory, pii, safety, sentiment
+from counselor import auth, config, db, demo, llm, memory, pii, safety, sentiment
 
 # ── 로그: 터미널 + data/counselor.log 파일 ────────────────
 config.STORAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -28,11 +28,8 @@ log = logging.getLogger("counselor")
 
 app = FastAPI(title="AI 카운슬러 마음기록")
 db.init_db()
+auth.ensure_demo_account()
 memory.backfill_memories()
-
-
-class StartRequest(BaseModel):
-    user_id: str | None = None
 
 
 class ChatRequest(BaseModel):
@@ -40,8 +37,31 @@ class ChatRequest(BaseModel):
     message: str
 
 
-def _user(user_id: str | None) -> str:
-    return (user_id or config.DEFAULT_USER_ID).strip() or config.DEFAULT_USER_ID
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+def _bearer(authorization: str | None) -> str | None:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return None
+
+
+def current_user(authorization: str | None = Header(None)) -> dict:
+    """요청에 실린 로그인 표로 '지금 누구인지' 알아낸다. 없거나 만료되면 401."""
+    user = auth.user_from_token(_bearer(authorization))
+    if not user:
+        raise HTTPException(401, "로그인이 필요해요.")
+    return user
+
+
+def _own_session(session_id: int, user: dict) -> dict:
+    """내 상담만 열 수 있다. 남의 상담 번호를 넣어도 '없음'으로 답한다."""
+    session = db.get_session(session_id)
+    if not session or session["user_id"] != user["user_id"]:
+        raise HTTPException(404, "세션을 찾을 수 없어요.")
+    return session
 
 
 def _memory_card(m: dict) -> dict:
@@ -54,13 +74,45 @@ def _memory_card(m: dict) -> dict:
     }
 
 
+# ── 로그인 / 회원가입 ────────────────────────────────────
+@app.post("/api/auth/register")
+def register(req: Credentials):
+    try:
+        auth.register(req.username, req.password)
+        token, user = auth.login(req.username, req.password)
+    except auth.AuthError as e:
+        raise HTTPException(e.status, str(e))
+    log.info("[Auth] 회원가입 user=%s", user["user_id"])
+    return {"token": token, "user": user}
+
+
+@app.post("/api/auth/login")
+def login(req: Credentials):
+    try:
+        token, user = auth.login(req.username, req.password)
+    except auth.AuthError as e:
+        raise HTTPException(e.status, str(e))
+    log.info("[Auth] 로그인 user=%s", user["user_id"])
+    return {"token": token, "user": user}
+
+
+@app.post("/api/auth/logout")
+def logout(authorization: str | None = Header(None)):
+    auth.logout(_bearer(authorization))
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me(user: dict = Depends(current_user)):
+    return {"user": user}
+
+
 # ── API ──────────────────────────────────────────────
 @app.get("/api/status")
 def status():
     return {
         "demo_mode": config.DEMO_MODE,
         "model": None if config.DEMO_MODE else config.LLM_MODEL,
-        "user_id": config.DEFAULT_USER_ID,
         "disclaimer": safety.DISCLAIMER,
         "token_policy": {
             "recent_turns": config.RECENT_TURNS,
@@ -72,8 +124,8 @@ def status():
 
 
 @app.post("/api/sessions/start")
-def start_session(req: StartRequest):
-    user_id = _user(req.user_id)
+def start_session(user: dict = Depends(current_user)):
+    user_id = user["user_id"]
     # 끝내지 않고 떠난 세션이 있으면 먼저 요약·저장한다
     for old_id in db.open_sessions(user_id):
         memory.end_session(old_id, user_id)
@@ -91,10 +143,8 @@ def start_session(req: StartRequest):
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest):
-    session = db.get_session(req.session_id)
-    if not session:
-        raise HTTPException(404, "세션을 찾을 수 없어요.")
+def chat(req: ChatRequest, user: dict = Depends(current_user)):
+    session = _own_session(req.session_id, user)
     if session["ended_at"]:
         raise HTTPException(400, "이미 종료된 세션이에요. 새 상담을 시작해 주세요.")
     text = req.message.strip()
@@ -178,24 +228,20 @@ def chat(req: ChatRequest):
 
 
 @app.post("/api/sessions/{session_id}/end")
-def end_session(session_id: int):
-    session = db.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "세션을 찾을 수 없어요.")
+def end_session(session_id: int, user: dict = Depends(current_user)):
+    session = _own_session(session_id, user)
     saved = memory.end_session(session_id, session["user_id"])
     return {"session_id": session_id, "memory": saved}
 
 
 @app.get("/api/sessions")
-def list_sessions(user_id: str | None = None):
-    return db.list_sessions(_user(user_id))
+def list_sessions(user: dict = Depends(current_user)):
+    return db.list_sessions(user["user_id"])
 
 
 @app.get("/api/sessions/{session_id}")
-def session_detail(session_id: int):
-    session = db.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "세션을 찾을 수 없어요.")
+def session_detail(session_id: int, user: dict = Depends(current_user)):
+    session = _own_session(session_id, user)
     emotions = db.get_emotions(session_id)
     return {
         "session": session,
@@ -206,14 +252,14 @@ def session_detail(session_id: int):
 
 
 @app.get("/api/memories")
-def list_memories(user_id: str | None = None):
-    return db.list_memories(_user(user_id))
+def list_memories(user: dict = Depends(current_user)):
+    return db.list_memories(user["user_id"])
 
 
 @app.get("/api/export")
-def export(user_id: str | None = None):
+def export(user: dict = Depends(current_user)):
     """저장된 기억을 과제 예시와 같은 JSON 형태로 내보낸다."""
-    uid = _user(user_id)
+    uid = user["user_id"]
     return {
         "user_id": uid,
         "exported_at": datetime.now().isoformat(timespec="seconds"),

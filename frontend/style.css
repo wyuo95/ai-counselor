@@ -191,3 +191,27 @@ button, select, textarea { font: inherit; }
 .mcard .senti { font-size: 12px; color: var(--ink-2); margin-top: 8px; font-variant-numeric: tabular-nums; }
 .transcript { display: flex; flex-direction: column; gap: 8px; }
 .transcript .msg { font-size: 14px; }
+
+/* ── 로그인 / 회원가입 ── */
+.chip.user { background: var(--brand-2); color: var(--brand); border-color: #cfe1db; font-weight: 600; }
+.auth-overlay {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  background: rgba(246, 244, 239, .96); padding: 16px;
+}
+.auth-overlay[hidden] { display: none; }
+.auth-card {
+  width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .06);
+}
+.auth-card .brand h1 { margin: 0; font-size: 22px; }
+.auth-card label { font-size: 13px; font-weight: 600; margin-top: 6px; }
+.auth-card input {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; outline: none;
+}
+.auth-card input:focus { border-color: var(--brand); }
+.auth-tabs { display: flex; gap: 4px; margin: 4px 0; }
+.auth-tabs .tab { flex: 1; border: 1px solid var(--line); }
+.auth-tabs .tab.active { border-color: #cfe1db; }
+.auth-error { min-height: 18px; margin: 2px 0; color: var(--danger); font-size: 13px; }
+.auth-card .btn.primary { margin-top: 4px; padding: 10px; }

@@ -47,8 +47,12 @@ if not STORAGE_PATH.is_absolute():  # 상대 경로면 프로젝트 폴더 기�
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = _int("PORT", 8000)
 
-# ── 사용자 (다중 사용자는 보너스 과제라 기본 1명) ─────────────
+# ── 사용자 ──────────────────────────────────────────────
+# 회원가입/로그인을 지원한다. 아래는 처음 실행할 때 자동으로 만들어지는 "샘플 계정"이다.
+# (로그인 기능이 생기기 전에 쌓인 user_001 의 상담 기록이 이 계정으로 이어진다)
 DEFAULT_USER_ID = os.getenv("DEFAULT_USER_ID", "user_001")
+DEMO_USERNAME = os.getenv("DEMO_USERNAME", "demo")
+DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "demo1234")
 
 # ── 토큰(기억) 정책 ────────────────────────────────────
 RECENT_TURNS = _int("RECENT_TURNS", 12)            # M: 단기 기억으로 넣을 최근 턴 수

@@ -23,6 +23,8 @@
     <div class="chips">
       <span id="modeChip" class="chip">연결 확인 중…</span>
       <span id="personaChip" class="chip persona" title="현재 답변 말투">persona=default</span>
+      <span id="userChip" class="chip user" hidden></span>
+      <button id="logoutBtn" class="btn small" hidden>로그아웃</button>
     </div>
   </header>
 
@@ -87,7 +89,7 @@
   <main id="tab-admin" class="tab-panel">
     <div class="filter-row">
       <span class="hint">상담이 끝날 때마다 AI가 요약해 저장한 장기 기억이에요. 저장 데이터에는 개인정보가 가려진 텍스트만 남아요.</span>
-      <a class="btn small" href="/api/export" target="_blank" rel="noopener">JSON 내보내기</a>
+      <button id="exportBtn" class="btn small">JSON 내보내기</button>
       <button id="refreshAdmin" class="btn small">새로고침</button>
     </div>
     <div id="memoryCards" class="memory-cards"></div>
@@ -100,6 +102,29 @@
       <div id="transcript" class="transcript"></div>
     </div>
   </main>
+
+  <!-- ── 로그인 / 회원가입 ── -->
+  <div id="authOverlay" class="auth-overlay" hidden>
+    <form id="authForm" class="auth-card" autocomplete="on">
+      <div class="brand"><span class="logo" aria-hidden="true">◐</span><h1>마음기록</h1></div>
+      <p class="hint">로그인하면 내 상담 기억만 따로 보관돼요. 다른 사람의 기억과 섞이지 않아요.</p>
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="authTabLogin" class="tab active">로그인</button>
+        <button type="button" id="authTabRegister" class="tab">회원가입</button>
+      </div>
+      <label for="authUser">아이디</label>
+      <input id="authUser" name="username" autocomplete="username" maxlength="20" required />
+      <label for="authPass">비밀번호 <span class="hint" id="authPassHint"></span></label>
+      <input id="authPass" name="password" type="password" autocomplete="current-password" required />
+      <div id="authPass2Row" hidden>
+        <label for="authPass2">비밀번호 확인</label>
+        <input id="authPass2" type="password" autocomplete="new-password" />
+      </div>
+      <p id="authError" class="auth-error" role="alert"></p>
+      <button id="authSubmit" class="btn primary" type="submit">로그인</button>
+      <p class="hint">비밀번호는 암호화(해시)해서 저장하고, 원문은 어디에도 남기지 않아요.</p>
+    </form>
+  </div>
 
   <script src="app.js"></script>
 </body>

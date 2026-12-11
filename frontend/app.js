@@ -11,15 +11,20 @@ const SERIES = [
 ];
 const LABEL = Object.fromEntries(SERIES.map((s) => [s.key, s.label]));
 
-const state = { sessionId: null, status: null, busy: false, idleTimer: null };
+const state = { sessionId: null, status: null, busy: false, idleTimer: null, user: null };
+const TOKEN_KEY = "authToken";
 
 // ── 공통 ──────────────────────────────────────────────
+// 모든 요청에 "로그인 표(토큰)"를 실어 보낸다. 서버가 표를 보고 누구의 요청인지 안다.
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const token = localStorage.getItem(TOKEN_KEY);
+  const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  const res = await fetch(path, { ...options, headers });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    showLoggedOut("로그인이 만료됐어요. 다시 로그인해 주세요.");
+    throw new Error("로그인이 필요해요.");
+  }
   if (!res.ok) throw new Error(data.detail || `서버 오류 (${res.status})`);
   return data;
 }
@@ -64,10 +69,121 @@ async function init() {
   } catch (e) {
     $("#modeChip").textContent = "서버 연결 실패";
   }
+  if (!localStorage.getItem(TOKEN_KEY)) return showAuth();
+  try {
+    const { user } = await api("/api/auth/me");
+    await enterApp(user);
+  } catch {
+    showAuth();
+  }
+}
+
+// ── 로그인 / 회원가입 ──────────────────────────────────
+let authMode = "login";
+
+function showAuth(message = "") {
+  $("#authOverlay").hidden = false;
+  $("#authError").textContent = message;
+  setAuthMode(authMode);
+  $("#authUser").focus();
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const reg = mode === "register";
+  $("#authTabLogin").classList.toggle("active", !reg);
+  $("#authTabRegister").classList.toggle("active", reg);
+  $("#authPass2Row").hidden = !reg;
+  $("#authSubmit").textContent = reg ? "회원가입" : "로그인";
+  $("#authPassHint").textContent = reg ? "(8자 이상)" : "";
+  $("#authPass").autocomplete = reg ? "new-password" : "current-password";
+  $("#authError").textContent = "";
+}
+
+async function enterApp(user) {
+  state.user = user;
+  $("#authOverlay").hidden = true;
+  $("#userChip").textContent = `${user.username} 님`;
+  $("#userChip").hidden = false;
+  $("#logoutBtn").hidden = false;
+  document.dispatchEvent(new CustomEvent("app:login"));
   // 새로고침해도 진행 중인 상담을 이어간다
   const saved = Number(localStorage.getItem("sessionId"));
   if (saved) await resumeSession(saved);
 }
+
+// 로그아웃(또는 만료) 후 화면에 남은 이전 사용자의 내용을 모두 비운다
+function showLoggedOut(message = "") {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem("sessionId");
+  clearTimeout(state.idleTimer);
+  state.sessionId = null;
+  state.user = null;
+  state.busy = false;
+  $("#userChip").hidden = true;
+  $("#logoutBtn").hidden = true;
+  $("#messages").innerHTML = "";
+  $("#sessionLabel").textContent = "상담을 시작해 주세요";
+  $("#memoryList").innerHTML = '<li class="empty">상담을 시작하면 표시돼요</li>';
+  $("#emotionBars").innerHTML = '<p class="empty">메시지를 보내면 표시돼요</p>';
+  $("#logBox").textContent = "아직 로그가 없어요";
+  ["memoryCards", "sessionTable", "statCards", "chart", "emotionTable", "legend", "transcript"].forEach((id) => {
+    $("#" + id).innerHTML = "";
+  });
+  $("#transcriptPanel").hidden = true;
+  setSessionUI(false);
+  setPersona("default");
+  document.querySelector('[data-tab="chat"]').click();
+  document.dispatchEvent(new CustomEvent("app:logout"));
+  showAuth(message);
+}
+
+$("#authTabLogin").addEventListener("click", () => setAuthMode("login"));
+$("#authTabRegister").addEventListener("click", () => setAuthMode("register"));
+$("#authForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const username = $("#authUser").value.trim();
+  const password = $("#authPass").value;
+  const err = $("#authError");
+  err.textContent = "";
+  if (authMode === "register" && password !== $("#authPass2").value) {
+    err.textContent = "비밀번호 확인이 서로 달라요.";
+    return;
+  }
+  $("#authSubmit").disabled = true;
+  try {
+    const data = await api(`/api/auth/${authMode}`, { method: "POST", body: JSON.stringify({ username, password }) });
+    localStorage.setItem(TOKEN_KEY, data.token);
+    localStorage.removeItem("sessionId");
+    $("#authPass").value = "";
+    $("#authPass2").value = "";
+    await enterApp(data.user);
+  } catch (ex) {
+    err.textContent = ex.message;
+  } finally {
+    $("#authSubmit").disabled = false;
+  }
+});
+
+$("#logoutBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch { /* 이미 만료됐어도 괜찮다 */ }
+  showLoggedOut();
+});
+
+// 로그인 표가 필요한 파일 내려받기 (주소창으로 열면 표를 못 실어 보내므로 fetch로 받는다)
+$("#exportBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: "memory_export.json" });
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (ex) {
+    alert(`내보내지 못했어요: ${ex.message}`);
+  }
+});
 
 // ── 상담 ──────────────────────────────────────────────
 function addMessage(role, text, extra = {}) {
