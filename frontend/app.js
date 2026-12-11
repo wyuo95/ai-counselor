@@ -22,11 +22,17 @@ async function api(path, options = {}) {
   const res = await fetch(path, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !path.startsWith("/api/auth/")) {
-    showLoggedOut("로그인이 만료됐어요. 다시 로그인해 주세요.");
-    throw new Error("로그인이 필요해요.");
+    showLoggedOut("로그인이 필요해요. 로그인해 주세요.");
+    throw Object.assign(new Error("로그인이 필요해요."), { needLogin: true });
   }
   if (!res.ok) throw new Error(data.detail || `서버 오류 (${res.status})`);
   return data;
+}
+
+// 오류 팝업. 로그인이 필요해서 난 오류는 로그인 화면이 이미 안내하므로 팝업을 또 띄우지 않는다
+function warn(message, e) {
+  if (e && e.needLogin) return;
+  alert(e ? `${message}: ${e.message}` : message);
 }
 
 function el(tag, className, text) {
@@ -48,7 +54,7 @@ document.querySelectorAll(".tab").forEach((btn) =>
     document.querySelectorAll(".tab-panel").forEach((p) =>
       p.classList.toggle("active", p.id === `tab-${btn.dataset.tab}`)
     );
-    const fail = (e) => alert(`화면을 불러오지 못했어요: ${e.message}`);
+    const fail = (e) => warn("화면을 불러오지 못했어요", e);
     if (btn.dataset.tab === "dashboard") loadDashboard().catch(fail);
     if (btn.dataset.tab === "admin") loadAdmin().catch(fail);
   })
@@ -83,8 +89,8 @@ let authMode = "login";
 
 function showAuth(message = "") {
   $("#authOverlay").hidden = false;
-  $("#authError").textContent = message;
   setAuthMode(authMode);
+  $("#authError").textContent = message; // setAuthMode가 지우므로 그 뒤에 적는다
   $("#authUser").focus();
 }
 
@@ -186,7 +192,7 @@ $("#exportBtn").addEventListener("click", async () => {
     a.click();
     URL.revokeObjectURL(url);
   } catch (ex) {
-    alert(`내보내지 못했어요: ${ex.message}`);
+    warn("내보내지 못했어요", ex);
   }
 });
 
@@ -724,7 +730,7 @@ function memoryCard(m, terms) {
       await api(`/api/memories/${m.id}`, { method: "DELETE" });
       await loadMemories();
     } catch (e) {
-      alert(`지우지 못했어요: ${e.message}`);
+      warn("지우지 못했어요", e);
     }
   });
   actions.append(editBtn, delBtn);
@@ -797,7 +803,7 @@ let searchTimer = null;
 $("#memorySearch").addEventListener("input", (e) => {
   memoryQuery = e.target.value;
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => loadMemories().catch((ex) => alert(ex.message)), 250);
+  searchTimer = setTimeout(() => loadMemories().catch((ex) => warn("검색하지 못했어요", ex)), 250);
 });
 
 async function loadAdmin() {
@@ -1040,7 +1046,7 @@ async function loadReminders() {
         try {
           await api(`/api/reminders/${r.id}`, { method: "DELETE" });
         } catch (e) {
-          alert(e.message);
+          warn("취소하지 못했어요", e);
         }
         loadReminders();
       });
