@@ -192,6 +192,23 @@ button, select, textarea { font: inherit; }
 .transcript { display: flex; flex-direction: column; gap: 8px; }
 .transcript .msg { font-size: 14px; }
 
+/* ── 기억 검색 / 편집 ── */
+.search { flex: 0 1 260px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; font: inherit; outline: none; background: var(--surface); }
+.search:focus { border-color: var(--brand); }
+.mcard .actions { display: flex; gap: 6px; margin-top: 10px; justify-content: flex-end; }
+.btn.danger { color: var(--danger); }
+.btn.danger:hover:not(:disabled) { border-color: var(--danger); }
+.mcard mark { background: #fff1b8; border-radius: 3px; padding: 0 1px; }
+.mcard .edited { font-size: 11px; color: var(--ink-2); }
+.mcard.editing { border-color: var(--brand); }
+.mcard .editform { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.mcard .editform label { font-size: 12px; font-weight: 600; margin-top: 6px; }
+.mcard .editform textarea, .mcard .editform input {
+  border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; resize: vertical;
+}
+.mcard .editform .hint { margin: 0; }
+.mcard .editerr { color: var(--danger); font-size: 12px; min-height: 16px; }
+
 /* ── 로그인 / 회원가입 ── */
 .chip.user { background: var(--brand-2); color: var(--brand); border-color: #cfe1db; font-weight: 600; }
 .auth-overlay {

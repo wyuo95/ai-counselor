@@ -37,6 +37,15 @@ class ChatRequest(BaseModel):
     message: str
 
 
+class MemoryEdit(BaseModel):
+    """고칠 칸만 보내면 된다 (안 보낸 칸은 그대로)."""
+    summary: str | None = None
+    key_topics: list[str] | None = None
+    notable_facts: list[str] | None = None
+    key_quote: str | None = None
+    follow_up: str | None = None
+
+
 class Credentials(BaseModel):
     username: str
     password: str
@@ -251,9 +260,71 @@ def session_detail(session_id: int, user: dict = Depends(current_user)):
     }
 
 
+def _memory_haystack(m: dict) -> str:
+    """검색 대상 글자를 한 줄로 합친다."""
+    parts = [m["date"], m["summary"], m["key_quote"], m["follow_up"],
+             " ".join(m["key_topics"]), " ".join(m["notable_facts"]),
+             (m.get("emotion_trend") or {}).get("text", "")]
+    return " ".join(parts).lower()
+
+
 @app.get("/api/memories")
-def list_memories(user: dict = Depends(current_user)):
-    return db.list_memories(user["user_id"])
+def list_memories(q: str | None = None, user: dict = Depends(current_user)):
+    """내 기억 목록. q 에 키워드를 넣으면 요약·주제·사실·한마디 등에서 찾는다 (띄어쓰기로 나눈 단어가 모두 들어 있어야 함)."""
+    memories = db.list_memories(user["user_id"])
+    terms = (q or "").lower().split()
+    if terms:
+        memories = [m for m in memories if all(t in _memory_haystack(m) for t in terms)]
+    return memories
+
+
+def _clean_text(value: str, limit: int, rules: set) -> str:
+    masked, applied = pii.mask(value.strip())
+    rules.update(applied)
+    return masked[:limit].strip()
+
+
+def _clean_list(values: list[str], max_items: int, limit: int, rules: set) -> list[str]:
+    cleaned = [_clean_text(v, limit, rules) for v in values]
+    return [v for v in cleaned if v][:max_items]
+
+
+@app.patch("/api/memories/{memory_id}")
+def edit_memory(memory_id: int, req: MemoryEdit, user: dict = Depends(current_user)):
+    """잘못 저장된 기억을 고친다. 고친 글에도 개인정보 마스킹을 똑같이 적용한다."""
+    memory_row = db.get_memory(memory_id, user["user_id"])
+    if not memory_row:
+        raise HTTPException(404, "기억을 찾을 수 없어요.")
+    rules: set = set()
+    fields: dict = {}
+    if req.summary is not None:
+        summary = _clean_text(req.summary, 600, rules)
+        if not summary:
+            raise HTTPException(400, "요약은 비워 둘 수 없어요.")
+        fields["summary"] = summary
+    if req.key_topics is not None:
+        fields["key_topics"] = _clean_list(req.key_topics, 10, 30, rules)
+    if req.notable_facts is not None:
+        fields["notable_facts"] = _clean_list(req.notable_facts, 10, 120, rules)
+    if req.key_quote is not None:
+        fields["key_quote"] = _clean_text(req.key_quote, 200, rules)
+    if req.follow_up is not None:
+        fields["follow_up"] = _clean_text(req.follow_up, 200, rules)
+    if not fields:
+        raise HTTPException(400, "고칠 내용이 없어요.")
+    fields["edited_at"] = db.now()
+    db.update_memory(memory_id, **fields)
+    log.info("[Memory] 기억 #%d 수정: %s%s", memory_id, "/".join(k for k in fields if k != "edited_at"),
+             f" (PII {'/'.join(sorted(rules))} 가림)" if rules else "")
+    return {"memory": db.get_memory(memory_id, user["user_id"]), "pii_rules": sorted(rules)}
+
+
+@app.delete("/api/memories/{memory_id}")
+def delete_memory(memory_id: int, user: dict = Depends(current_user)):
+    if not db.delete_memory(memory_id, user["user_id"]):
+        raise HTTPException(404, "기억을 찾을 수 없어요.")
+    log.info("[Memory] 기억 #%d 삭제", memory_id)
+    return {"ok": True}
 
 
 @app.get("/api/export")

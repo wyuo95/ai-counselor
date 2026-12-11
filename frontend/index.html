@@ -88,10 +88,12 @@
   <!-- ── 기억 관리(관리자) 탭 ── -->
   <main id="tab-admin" class="tab-panel">
     <div class="filter-row">
-      <span class="hint">상담이 끝날 때마다 AI가 요약해 저장한 장기 기억이에요. 저장 데이터에는 개인정보가 가려진 텍스트만 남아요.</span>
+      <span class="hint">상담이 끝날 때마다 AI가 요약해 저장한 장기 기억이에요. 잘못 저장된 내용은 직접 고치거나 지울 수 있어요. 저장 데이터에는 개인정보가 가려진 텍스트만 남아요.</span>
+      <input id="memorySearch" class="search" type="search" placeholder="🔍 기억 검색 (예: 면접, 답답)" aria-label="기억 검색" />
       <button id="exportBtn" class="btn small">JSON 내보내기</button>
       <button id="refreshAdmin" class="btn small">새로고침</button>
     </div>
+    <p id="memoryCount" class="hint"></p>
     <div id="memoryCards" class="memory-cards"></div>
     <div class="panel">
       <h2>상담 기록 (세션)</h2>

@@ -131,6 +131,9 @@ function showLoggedOut(message = "") {
     $("#" + id).innerHTML = "";
   });
   $("#transcriptPanel").hidden = true;
+  $("#memorySearch").value = "";
+  memoryQuery = "";
+  $("#memoryCount").textContent = "";
   setSessionUI(false);
   setPersona("default");
   document.querySelector('[data-tab="chat"]').click();
@@ -649,33 +652,148 @@ window.addEventListener("resize", () => {
   }
 });
 
-// ── 기억 관리 ─────────────────────────────────────────
-async function loadAdmin() {
-  const [memories, sessions] = await Promise.all([api("/api/memories"), api("/api/sessions")]);
+// ── 기억 관리 (검색 · 수정 · 삭제) ─────────────────────────
+let memoryQuery = "";
+
+// 검색어와 같은 글자를 노란색으로 표시한다 (innerHTML 없이 안전하게)
+function highlight(parent, text, terms) {
+  const lower = text.toLowerCase();
+  let pos = 0;
+  while (pos < text.length) {
+    let best = null;
+    terms.forEach((t) => {
+      const i = lower.indexOf(t, pos);
+      if (i !== -1 && (best === null || i < best.i)) best = { i, len: t.length };
+    });
+    if (!best) break;
+    parent.appendChild(document.createTextNode(text.slice(pos, best.i)));
+    parent.appendChild(el("mark", "", text.slice(best.i, best.i + best.len)));
+    pos = best.i + best.len;
+  }
+  parent.appendChild(document.createTextNode(text.slice(pos)));
+}
+
+function memoryCard(m, terms) {
+  const c = el("div", "mcard");
+  const head = el("div", "head");
+  head.append(el("span", "", `${m.date} · 상담 #${m.session_id}`), el("span", "", `${m.turn_count}턴`));
+  c.appendChild(head);
+  const p = el("p");
+  highlight(p, m.summary, terms);
+  c.appendChild(p);
+  if (m.key_quote) {
+    const q = el("div", "mem-line quote");
+    highlight(q, `“${m.key_quote}”`, terms);
+    c.appendChild(q);
+  }
+  appendMemoryDetails(c, m);
+  const tags = el("div", "tags");
+  m.key_topics.forEach((t) => {
+    const tag = el("span", "tag");
+    highlight(tag, t, terms);
+    tags.appendChild(tag);
+  });
+  c.appendChild(tags);
+  if (m.notable_facts.length) {
+    const ul = el("ul");
+    m.notable_facts.forEach((f) => {
+      const li = el("li");
+      highlight(li, f, terms);
+      ul.appendChild(li);
+    });
+    c.appendChild(ul);
+  }
+  const senti = Object.entries(m.sentiment_avg).map(([k, v]) => `${LABEL[k]} ${v}`).join(" · ");
+  c.appendChild(el("div", "senti", `평균 감정: ${senti || "-"}`));
+  if (m.edited_at) c.appendChild(el("div", "edited", `✏ ${fmtTime(m.edited_at)}에 수정됨`));
+  const actions = el("div", "actions");
+  const editBtn = el("button", "btn small", "수정");
+  const delBtn = el("button", "btn small danger", "삭제");
+  editBtn.addEventListener("click", () => c.replaceWith(memoryEditor(m, terms)));
+  delBtn.addEventListener("click", async () => {
+    if (!confirm("이 기억을 지울까요? 지운 기억은 되돌릴 수 없고, 다음 상담에서 AI가 더 이상 떠올리지 않아요.")) return;
+    try {
+      await api(`/api/memories/${m.id}`, { method: "DELETE" });
+      await loadMemories();
+    } catch (e) {
+      alert(`지우지 못했어요: ${e.message}`);
+    }
+  });
+  actions.append(editBtn, delBtn);
+  c.appendChild(actions);
+  return c;
+}
+
+function memoryEditor(m, terms) {
+  const c = el("div", "mcard editing");
+  c.appendChild(el("div", "head", `${m.date} · 상담 #${m.session_id} — 기억 고치기`));
+  const form = el("div", "editform");
+  const field = (label, node, hint) => {
+    form.appendChild(el("label", "", label));
+    form.appendChild(node);
+    if (hint) form.appendChild(el("p", "hint", hint));
+    return node;
+  };
+  const summary = field("요약", Object.assign(el("textarea"), { rows: 3, value: m.summary, maxLength: 600 }));
+  const topics = field("핵심 주제", Object.assign(el("input"), { value: m.key_topics.join(", ") }), "쉼표(,)로 나눠 적어요");
+  const facts = field("기억할 사실", Object.assign(el("textarea"), { rows: 3, value: m.notable_facts.join("\n") }), "한 줄에 하나씩 적어요");
+  const quote = field("핵심 한마디", Object.assign(el("input"), { value: m.key_quote, maxLength: 200 }));
+  const follow = field("다음에 물어볼 것", Object.assign(el("input"), { value: m.follow_up, maxLength: 200 }));
+  const err = el("div", "editerr");
+  form.appendChild(err);
+  c.appendChild(form);
+  form.appendChild(el("p", "hint", "고친 글에도 전화번호·이메일·주소 등은 자동으로 가려서 저장해요."));
+  const actions = el("div", "actions");
+  const save = el("button", "btn small primary", "저장");
+  const cancel = el("button", "btn small", "취소");
+  cancel.addEventListener("click", () => c.replaceWith(memoryCard(m, terms)));
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    err.textContent = "";
+    try {
+      await api(`/api/memories/${m.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          summary: summary.value,
+          key_topics: topics.value.split(",").map((t) => t.trim()).filter(Boolean),
+          notable_facts: facts.value.split("\n").map((t) => t.trim()).filter(Boolean),
+          key_quote: quote.value,
+          follow_up: follow.value,
+        }),
+      });
+      await loadMemories();
+    } catch (e) {
+      err.textContent = e.message;
+      save.disabled = false;
+    }
+  });
+  actions.append(save, cancel);
+  c.appendChild(actions);
+  return c;
+}
+
+async function loadMemories() {
+  const q = memoryQuery.trim();
+  const memories = await api(`/api/memories${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const cards = $("#memoryCards");
   cards.innerHTML = "";
-  if (!memories.length) cards.appendChild(el("p", "empty", "아직 저장된 기억이 없어요. 상담을 마치고 '상담 종료'를 누르면 저장돼요."));
-  memories.forEach((m) => {
-    const c = el("div", "mcard");
-    const head = el("div", "head");
-    head.append(el("span", "", `${m.date} · 상담 #${m.session_id}`), el("span", "", `${m.turn_count}턴`));
-    c.appendChild(head);
-    c.appendChild(el("p", "", m.summary));
-    if (m.key_quote) c.appendChild(el("div", "mem-line quote", `“${m.key_quote}”`));
-    appendMemoryDetails(c, m);
-    const tags = el("div", "tags");
-    m.key_topics.forEach((t) => tags.appendChild(el("span", "tag", t)));
-    c.appendChild(tags);
-    if (m.notable_facts.length) {
-      const ul = el("ul");
-      m.notable_facts.forEach((f) => ul.appendChild(el("li", "", f)));
-      c.appendChild(ul);
-    }
-    const senti = Object.entries(m.sentiment_avg).map(([k, v]) => `${LABEL[k]} ${v}`).join(" · ");
-    c.appendChild(el("div", "senti", `평균 감정: ${senti || "-"}`));
-    cards.appendChild(c);
-  });
+  $("#memoryCount").textContent = q ? `“${q}” 검색 결과 ${memories.length}개` : memories.length ? `저장된 기억 ${memories.length}개` : "";
+  if (!memories.length) {
+    cards.appendChild(el("p", "empty", q ? "검색 결과가 없어요. 다른 단어로 찾아보세요." : "아직 저장된 기억이 없어요. 상담을 마치고 '상담 종료'를 누르면 저장돼요."));
+  }
+  memories.forEach((m) => cards.appendChild(memoryCard(m, terms)));
+}
 
+let searchTimer = null;
+$("#memorySearch").addEventListener("input", (e) => {
+  memoryQuery = e.target.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadMemories().catch((ex) => alert(ex.message)), 250);
+});
+
+async function loadAdmin() {
+  const [, sessions] = await Promise.all([loadMemories(), api("/api/sessions")]);
   const table = $("#sessionTable");
   table.innerHTML = "";
   const head = el("tr");
